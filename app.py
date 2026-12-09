@@ -18,11 +18,10 @@ except Exception:
     HAS_OBD = False
     obd = None
 
-st.set_page_config(page_title="GARAM AI MECHANIC PRO V19", page_icon="🔧", layout="wide")
-VERSION = "19.0"
+st.set_page_config(page_title="GARAM AI MECHANIC PRO V19.1", page_icon="🔧", layout="wide")
+VERSION = "19.1"
 DB_FILE = "garam.db"
 
-# ===== V19 - WHITE + BLUE + MOBILE FIX =====
 st.markdown("""
 <style>
 .stApp { background: #FFFFFF; color: #111111; }
@@ -35,32 +34,30 @@ div[data-testid="stMetric"] { background: #EEF2FF; padding: 14px; border-radius:
 .stButton>button { background: #1A56DB !important; color: white !important; font-weight: 700; padding: 14px 22px; border-radius: 12px; border: none; width: 100%; }
 .stButton>button:hover { background: #0F3FA8 !important; }
 .stDownloadButton>button { background: #0E9F6E !important; color: white !important; font-weight: 700; padding: 10px 18px; border-radius: 10px; }
-/* DESKTOP */
 @media (min-width: 768px) {
   h1 { font-size: 42px !important; }
   h2 { font-size: 30px !important; }
   p, li, label, div { font-size: 18px !important; }
 }
-/* MOBILE - FIXES BROKEN TITLE + OVERLAP */
 @media (max-width: 767px) {
   h1 { font-size: 28px !important; word-break: keep-all !important; }
   h2 { font-size: 24px !important; }
   p, li, label, div { font-size: 16px !important; }
   div[data-testid="stMetric"] { padding: 10px; }
 }
-.big-start { background: #1A56DB; color: white; padding: 20px; border-radius: 14px; text-align: center; }
 </style>
 """, unsafe_allow_html=True)
 
 def safe_pdf_text(s):
-    if s is None: return ""
-    s=str(s)
-    for k,v in {"€":"EUR ", "🔴":"[RED]", "🟡":"[YELLOW]", "—":"-", "–":"-", "’":"'", "“":'"', "”":'"'}.items():
-        s=s.replace(k,v)
+    if s is None:
+        return ""
+    s = str(s)
+    for k, v in {"€": "EUR ", "🔴": "[RED]", "🟡": "[YELLOW]", "—": "-", "–": "-", "’": "'", "“": '"', "”": '"'}.items():
+        s = s.replace(k, v)
     return s.encode("latin-1", errors="ignore").decode("latin-1")
 
 def get_db():
-    conn=sqlite3.connect(DB_FILE, check_same_thread=False)
+    conn = sqlite3.connect(DB_FILE, check_same_thread=False)
     conn.execute("CREATE TABLE IF NOT EXISTS customers (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, phone TEXT, created TEXT)")
     conn.execute("CREATE TABLE IF NOT EXISTS vehicles (id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id INTEGER, make TEXT, model TEXT, year INTEGER, engine TEXT, fuel TEXT, mileage INTEGER, vin TEXT, engine_code TEXT, ecu_id TEXT, created TEXT)")
     conn.execute("CREATE TABLE IF NOT EXISTS diagnoses (id INTEGER PRIMARY KEY AUTOINCREMENT, vin TEXT, vehicle TEXT, symptom TEXT, codes TEXT, date TEXT, status TEXT, evidence TEXT, report_json TEXT)")
@@ -70,7 +67,7 @@ def get_db():
     conn.execute("CREATE TABLE IF NOT EXISTS obd_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, vin TEXT, rpm TEXT, coolant TEXT, speed TEXT, fuel_trim TEXT, voltage TEXT, codes TEXT, date TEXT)")
     conn.commit()
     return conn
-conn=get_db()
+conn = get_db()
 
 FAULT_TREES = {
     "P0299": {"name": "Turbo Underboost", "warning": "Do NOT replace turbo on P0299 alone. 70% are leaks / actuator / sensors, not turbo itself.", "causes": ["Boost pipe / intercooler leak", "Turbo actuator / wastegate fault", "MAP / MAF sensor error", "Exhaust restriction", "Turbocharger mechanical fault", "Vacuum supply fault"], "tests": [
@@ -133,23 +130,56 @@ def make_pdf(report):
     pdf.multi_cell(0, 6, safe_pdf_text(f"Notes: {report['technician_notes']}\n\n{report['disclaimer']}"))
     return bytes(pdf.output())
 
-if "report" not in st.session_state: st.session_state.report = None
-if "evidence" not in st.session_state: st.session_state.evidence = []
-if "obd_connected" not in st.session_state: st.session_state.obd_connected = False
-if "clear_confirm" not in st.session_state: st.session_state.clear_confirm = False
-if "started" not in st.session_state: st.session_state.started = False
-if "current_page" not in st.session_state: st.session_state.current_page = "HOME"
+if "report" not in st.session_state:
+    st.session_state.report = None
+if "evidence" not in st.session_state:
+    st.session_state.evidence = []
+if "obd_connected" not in st.session_state:
+    st.session_state.obd_connected = False
+if "clear_confirm" not in st.session_state:
+    st.session_state.clear_confirm = False
+if "started" not in st.session_state:
+    st.session_state.started = False
+if "current_page" not in st.session_state:
+    st.session_state.current_page = "HOME"
 
 def validate_vin(vin):
     vin = vin.strip().upper()
-    if not vin: return None, "No VIN supplied."
-    if not re.fullmatch(r"[A-HJ-NPR-Z0-9]{17}", vin): return False, "VIN invalid. 17 chars, excludes I, O, Q."
+    if not vin:
+        return None, "No VIN supplied."
+    if not re.fullmatch(r"[A-HJ-NPR-Z0-9]{17}", vin):
+        return False, "VIN invalid. 17 chars, excludes I, O, Q."
     return True, "VIN format accepted."
 
-# ===== SIDEBAR - MENU =====
+# ===== SIDEBAR - FIXED V19.1 - ONLY ONE ELSE =====
 st.sidebar.title("GARAM AI MECHANIC")
 st.sidebar.caption(f"PRO V{VERSION} - White + Blue")
-# On HOME, sidebar is minimal - no confusion for strangers
+
+make = "Unknown"
+model = ""
+year = 2018
+engine = ""
+engine_code = ""
+ecu_id = ""
+fuel = "Unknown"
+mileage = 120000
+vin = ""
+selected_cust_id = None
+selected_cust_name = "Walk-in"
+if "vehicle_data" in st.session_state:
+    vd = st.session_state.vehicle_data
+    make = vd.get("make", make)
+    model = vd.get("model", model)
+    year = vd.get("year", year)
+    engine = vd.get("engine", engine)
+    engine_code = vd.get("engine_code", engine_code)
+    ecu_id = vd.get("ecu_id", ecu_id)
+    fuel = vd.get("fuel", fuel)
+    mileage = vd.get("mileage", mileage)
+    vin = vd.get("vin", vin)
+    selected_cust_id = st.session_state.get("selected_cust_id")
+    selected_cust_name = st.session_state.get("selected_cust_name", "Walk-in")
+
 if st.session_state.current_page == "HOME":
     st.sidebar.info("Welcome to GARAM. Click START DIAGNOSIS on the main screen to begin.")
     st.sidebar.write("No account needed. Works on phone + laptop.")
@@ -167,15 +197,20 @@ else:
     if st.sidebar.button("Save New Customer"):
         if new_cust_name:
             conn.execute("INSERT INTO customers (name, phone, created) VALUES (?,?,?)", (new_cust_name, new_cust_phone, datetime.now().isoformat(timespec="minutes")))
-            conn.commit(); st.sidebar.success(f"Saved {new_cust_name}"); st.rerun()
-        else: st.sidebar.warning("Enter name first")
+            conn.commit()
+            st.sidebar.success(f"Saved {new_cust_name}")
+            st.rerun()
+        else:
+            st.sidebar.warning("Enter name first")
     cust_rows = conn.execute("SELECT id, name, phone FROM customers ORDER BY id DESC").fetchall()
     cust_options = ["Walk-in"] + [f"{r[0]} - {r[1]} ({r[2]})" for r in cust_rows]
     selected_cust = st.sidebar.selectbox("Select Customer", cust_options)
-    selected_cust_id = None; selected_cust_name = "Walk-in"
     if selected_cust != "Walk-in":
-        try: selected_cust_id = int(selected_cust.split(" - ")[0]); selected_cust_name = selected_cust
-        except Exception: pass
+        try:
+            selected_cust_id = int(selected_cust.split(" - ")[0])
+            selected_cust_name = selected_cust
+        except Exception:
+            pass
     st.session_state.selected_cust_id = selected_cust_id
     st.session_state.selected_cust_name = selected_cust_name
     st.sidebar.subheader("Vehicle Identification")
@@ -190,41 +225,34 @@ else:
     vin = st.sidebar.text_input("VIN (optional)", max_chars=17)
     if vin:
         valid, message = validate_vin(vin)
-        st.sidebar.success(message) if valid else st.sidebar.warning(message)
+        if valid:
+            st.sidebar.success(message)
+        else:
+            st.sidebar.warning(message)
     if not engine_code:
         st.sidebar.warning("Enter Engine Code - specs differ by engine.")
-    # Save to session for use in pages
     st.session_state.vehicle_data = {"make": make, "model": model, "year": int(year), "engine": engine, "engine_code": engine_code, "ecu_id": ecu_id, "fuel": fuel, "mileage": int(mileage), "vin": vin}
     if st.sidebar.button("Save Vehicle to Database"):
         conn.execute("INSERT INTO vehicles (customer_id, make, model, year, engine, fuel, mileage, vin, engine_code, ecu_id, created) VALUES (?,?,?,?,?,?,?,?,?,?,?)", (selected_cust_id, make, model, int(year), engine, fuel, int(mileage), vin.upper() if vin else "", engine_code, ecu_id, datetime.now().isoformat(timespec="minutes")))
-        conn.commit(); st.sidebar.success(f"Vehicle saved - linked to customer {selected_cust_id}")
+        conn.commit()
+        st.sidebar.success(f"Vehicle saved - linked to customer {selected_cust_id}")
     if vin:
         hist = conn.execute("SELECT date, symptom, codes FROM diagnoses WHERE vin=? ORDER BY id DESC LIMIT 5", (vin.upper(),)).fetchall()
         if hist:
             st.sidebar.subheader("History for this VIN")
             for h in hist:
                 st.sidebar.caption(f"{h[0]} - {h[1]} - {h[2]}")
-else:
-    # Defaults for HOME page
-    make = "Unknown"; model = ""; year = 2018; engine = ""; engine_code = ""; ecu_id = ""; fuel = "Unknown"; mileage = 120000; vin = ""
-    selected_cust_id = None; selected_cust_name = "Walk-in"
-    if "vehicle_data" in st.session_state:
-        vd = st.session_state.vehicle_data
-        make = vd.get("make", make); model = vd.get("model", model); year = vd.get("year", year); engine = vd.get("engine", engine); engine_code = vd.get("engine_code", engine_code); ecu_id = vd.get("ecu_id", ecu_id); fuel = vd.get("fuel", fuel); mileage = vd.get("mileage", mileage); vin = vd.get("vin", vin)
-        selected_cust_id = st.session_state.get("selected_cust_id"); selected_cust_name = st.session_state.get("selected_cust_name", "Walk-in")
 
-# ===== HOME / LANDING PAGE - FOR STRANGERS =====
+# ===== HOME / LANDING PAGE =====
 if st.session_state.current_page == "HOME":
     st.title("GARAM AI MECHANIC")
-    st.subheader("Professional Workshop Edition - V19")
+    st.subheader("Professional Workshop Edition - V19.1")
     st.write("**What's wrong with your car?**")
     st.write("We help you find it step by step - with tests, not guessing. No account needed.")
-    st.markdown("""
-    **How it works - 3 steps:**
-    1. Enter your car + OBD code or symptom
-    2. Do the tests in order - enter what you measured
-    3. Get a report with evidence - what is SUPPORTED, what is RULED OUT
-    """)
+    st.write("**How it works - 3 steps:**")
+    st.write("1. Enter your car + OBD code or symptom")
+    st.write("2. Do the tests in order - enter what you measured")
+    st.write("3. Get a report with evidence - what is SUPPORTED, what is RULED OUT")
     c1, c2, c3 = st.columns(3)
     c1.metric("Fault Trees", "P0299, P0300, P0171, P0420, P2002")
     c2.metric("Evidence Based", "Tests + Measurements")
@@ -241,7 +269,7 @@ if st.session_state.current_page == "HOME":
 
 # ===== HEADER FOR INSIDE PAGES =====
 st.title("GARAM AI MECHANIC")
-st.subheader(f"V19 - {st.session_state.current_page}")
+st.subheader(f"V19.1 - {st.session_state.current_page}")
 st.caption("WORKSHOP DIAGNOSTIC MANAGEMENT SYSTEM | Fault Trees + Evidence + Tests")
 st.divider()
 
@@ -249,7 +277,6 @@ st.divider()
 if st.session_state.current_page == "1. Diagnosis - Fault Tree":
     st.header("Diagnosis - Fault Tree Engine - Evidence Based")
     st.info("How it works: 1) Enter code 2) Do tests in order 3) Enter MEASURED value 4) System updates SUPPORTED / RULED OUT. No test = No conclusion.")
-    # Step indicator for strangers
     st.write("**STEP 1:** Enter car + code below. **STEP 2:** Do tests. **STEP 3:** Generate Report in Reports section.")
     col1, col2 = st.columns(2)
     with col1:
@@ -282,12 +309,17 @@ if st.session_state.current_page == "1. Diagnosis - Fault Tree":
                             st.session_state.evidence.append(ev)
                             conn.execute("INSERT INTO evidence (vin, code, test_name, expected, measured, verdict, date) VALUES (?,?,?,?,?,?,?)", (vin.upper() if vin else "", code, t["name"], t["expected"], measured, verdict, ev["date"]))
                             conn.commit()
-                            st.success(f"Evidence saved: {verdict} - {t['pass_means'] if verdict.startswith('PASS') else t['fail_means'] if verdict.startswith('FAIL') else 'Inconclusive'}")
+                            if verdict.startswith("PASS"):
+                                st.success(f"Evidence saved: {verdict} - {t['pass_means']}")
+                            elif verdict.startswith("FAIL"):
+                                st.success(f"Evidence saved: {verdict} - {t['fail_means']}")
+                            else:
+                                st.success("Evidence saved: Inconclusive")
                     st.write(f"If PASS: {t['pass_means']}")
                     st.write(f"If FAIL: {t['fail_means']}")
                     st.divider()
             else:
-                st.warning(f"{code} - No Fault Tree yet in V19. Fault Trees: P0299, P0300, P0171, P0420, P2002. Use OBD Library for generic info.")
+                st.warning(f"{code} - No Fault Tree yet in V19.1. Fault Trees: P0299, P0300, P0171, P0420, P2002. Use OBD Library for generic info.")
     st.subheader("Evidence Summary - This is your diagnosis")
     if st.session_state.evidence:
         st.dataframe(pd.DataFrame(st.session_state.evidence), use_container_width=True)
@@ -303,7 +335,12 @@ if st.session_state.current_page == "1. Diagnosis - Fault Tree":
         st.warning("YELLOW - GO TO GARAGE SOON - Code alone does NOT prove cause. Tests still required.")
     else:
         st.info("NO URGENT FAULT FOUND IN ENTERED DATA - Does NOT mean safe.")
-    status = "NEEDS VERIFICATION - Evidence incomplete" if len(st.session_state.evidence) < 3 else "PARTIALLY VERIFIED - Review evidence" if len(st.session_state.evidence) < 5 else "VERIFIED BY TESTS - Still confirm with OEM spec"
+    if len(st.session_state.evidence) < 3:
+        status = "NEEDS VERIFICATION - Evidence incomplete"
+    elif len(st.session_state.evidence) < 5:
+        status = "PARTIALLY VERIFIED - Review evidence"
+    else:
+        status = "VERIFIED BY TESTS - Still confirm with OEM spec"
     st.write(f"**Diagnosis Status: {status}**")
     if st.button("GENERATE REPORT WITH EVIDENCE", type="primary"):
         vehicle = {"make": make, "model": model, "year": int(year), "engine": engine, "engine_code": engine_code, "ecu_id": ecu_id, "fuel": fuel, "mileage_km": int(mileage), "VIN": vin or "Not supplied", "customer": selected_cust_name, "customer_id": selected_cust_id}
@@ -319,7 +356,7 @@ if st.session_state.current_page == "1. Diagnosis - Fault Tree":
 # ===== 2 OBD LIBRARY =====
 if st.session_state.current_page == "2. OBD-II Library":
     st.header("OBD-II Library - Fault Trees")
-    st.write("Fault Trees in V19: P0299, P0300, P0171, P0420, P2002. Others are generic lookup.")
+    st.write("Fault Trees in V19.1: P0299, P0300, P0171, P0420, P2002. Others are generic lookup.")
     search = st.text_input("Search code", placeholder="P0299, P0300...")
     for code, tree in FAULT_TREES.items():
         if search.lower() in (code + tree["name"]).lower():
@@ -351,24 +388,33 @@ if st.session_state.current_page == "3. Live OBD Connection":
                 try:
                     old = st.session_state.get("_obd_obj")
                     if old:
-                        try: old.close()
-                        except Exception: pass
+                        try:
+                            old.close()
+                        except Exception:
+                            pass
                     with st.spinner(f"Connecting {port_input}... Ignition ON"):
                         connection = obd.OBD(port_input, baudrate=int(baud), fast=False, timeout=10)
                         if connection.is_connected():
-                            st.session_state._obd_obj = connection; st.session_state.obd_connected = True
+                            st.session_state._obd_obj = connection
+                            st.session_state.obd_connected = True
                             st.success(f"CONNECTED! Protocol: {connection.protocol_name()}")
                         else:
-                            st.session_state.obd_connected = False; st.error("Not connected - Check adapter, ignition, Bluetooth, COM, baudrate.")
+                            st.session_state.obd_connected = False
+                            st.error("Not connected - Check adapter, ignition, Bluetooth, COM, baudrate.")
                 except Exception as e:
-                    st.session_state.obd_connected = False; st.error(f"Failed: {e}")
+                    st.session_state.obd_connected = False
+                    st.error(f"Failed: {e}")
     with c2:
         if st.button("DISCONNECT SAFELY"):
             old = st.session_state.get("_obd_obj")
             if old:
-                try: old.close()
-                except Exception: pass
-            st.session_state._obd_obj = None; st.session_state.obd_connected = False; st.success("Disconnected safely.")
+                try:
+                    old.close()
+                except Exception:
+                    pass
+            st.session_state._obd_obj = None
+            st.session_state.obd_connected = False
+            st.success("Disconnected safely.")
     st.write(f"Status: {'CONNECTED' if st.session_state.obd_connected else 'NOT CONNECTED'}")
     if st.button("READ CODES + LIVE DATA + FREEZE FRAME"):
         if not st.session_state.get("_obd_obj") or not st.session_state.obd_connected:
@@ -396,8 +442,9 @@ if st.session_state.current_page == "3. Live OBD Connection":
                     except Exception:
                         data[label] = "No data"
                 st.json(data)
-                conn.execute("INSERT INTO obd_logs (vin, rpm, coolant, speed, fuel_trim, voltage, codes, date) VALUES (?,?,?,?,?,?,?,?)", (vin.upper() if vin else "", data.get("RPM",""), data.get("Coolant",""), data.get("Speed",""), data.get("Short Fuel Trim",""), data.get("Voltage",""), ", ".join(codes_list), datetime.now().isoformat(timespec="minutes")))
-                conn.commit(); st.success("OBD log saved - use these numbers as Evidence in Diagnosis.")
+                conn.execute("INSERT INTO obd_logs (vin, rpm, coolant, speed, fuel_trim, voltage, codes, date) VALUES (?,?,?,?,?,?,?,?)", (vin.upper() if vin else "", data.get("RPM", ""), data.get("Coolant", ""), data.get("Speed", ""), data.get("Short Fuel Trim", ""), data.get("Voltage", ""), ", ".join(codes_list), datetime.now().isoformat(timespec="minutes")))
+                conn.commit()
+                st.success("OBD log saved - use these numbers as Evidence in Diagnosis.")
             except Exception as e:
                 st.error(f"Read failed: {e}")
     st.divider()
@@ -417,7 +464,8 @@ if st.session_state.current_page == "3. Live OBD Connection":
                 st.error(f"Clear FAILED: {e} - Codes NOT cleared.")
     try:
         st.dataframe(pd.read_sql("SELECT * FROM obd_logs ORDER BY id DESC LIMIT 20", conn), use_container_width=True)
-    except Exception: pass
+    except Exception:
+        pass
 
 # ===== 4 LIVE DATA CSV =====
 if st.session_state.current_page == "4. Live Data CSV":
@@ -451,7 +499,7 @@ if st.session_state.current_page == "5. Guided Tests + DPF Gate":
     st.error("DPF GATE - Regen ONLY after ALL boxes checked AND OEM procedure followed. Never highway drive on symptoms alone.")
     dpf_gate = {}
     for item in ["Soot load checked", "Diff pressure sensor checked - no fault", "Oil dilution / level checked", "No other faults (EGR, injector, turbo, sensor fixed first)", "Coolant + engine conditions meet OEM", "OEM procedure for THIS engine read", "Safe location, brake on, no flammables, technician present"]:
-        dpf_gate[item] = st.checkbox(item, key="dpf_gate_"+item)
+        dpf_gate[item] = st.checkbox(item, key="dpf_gate_" + item)
     if all(dpf_gate.values()):
         st.success("Gate PASSED - Follow OEM only. If OEM says no regen, do not regen.")
     else:
@@ -471,62 +519,84 @@ if st.session_state.current_page == "6. Wiring Tests + Evidence":
     test_notes = st.text_area("Technician notes + Photo description")
     if st.button("SAVE TEST + EVIDENCE"):
         conn.execute("INSERT INTO tests (component, circuit, instrument, expected, measured, result, notes, time) VALUES (?,?,?,?,?,?,?,?)", (component, circuit, instrument, expected, measured, result, test_notes, datetime.now().isoformat(timespec="minutes")))
-        conn.commit(); st.success("Test + evidence saved.")
+        conn.commit()
+        st.success("Test + evidence saved.")
     try:
         st.dataframe(pd.read_sql("SELECT * FROM tests ORDER BY id DESC LIMIT 50", conn), use_container_width=True)
-    except Exception: pass
+    except Exception:
+        pass
     try:
         st.dataframe(pd.read_sql("SELECT * FROM evidence ORDER BY id DESC LIMIT 50", conn), use_container_width=True)
-    except Exception: pass
+    except Exception:
+        pass
 
 # ===== 7 SERVICE =====
 if st.session_state.current_page == "7. Service Planner":
     st.header("Service Planner")
     interval = st.number_input("Service interval (km)", min_value=1000, max_value=50000, value=10000, step=1000)
-    last_service = st.number_input("Mileage at last service", min_value=0, max_value=2000000, value=max(0, int(mileage)-int(interval)), step=500)
-    next_service = last_service + interval; remaining = next_service - int(mileage)
-    c1,c2,c3 = st.columns(3)
-    c1.metric("Next service", f"{next_service:,} km"); c2.metric("Remaining", f"{remaining:,} km"); c3.metric("Status", "DUE / OVERDUE" if remaining<=0 else "UPCOMING")
+    last_service = st.number_input("Mileage at last service", min_value=0, max_value=2000000, value=max(0, int(mileage) - int(interval)), step=500)
+    next_service = last_service + interval
+    remaining = next_service - int(mileage)
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Next service", f"{next_service:,} km")
+    c2.metric("Remaining", f"{remaining:,} km")
+    c3.metric("Status", "DUE / OVERDUE" if remaining <= 0 else "UPCOMING")
     for item in ["Engine oil/filter", "Air filter", "Cabin filter", "Brake fluid", "Coolant", "Brake pads/discs", "Tyres/pressure", "Drive belts", "Battery/charging", "Transmission", "Timing belt/chain", "DPF/AdBlue - Gate before regen"]:
-        st.checkbox(item, key="maint_"+item)
+        st.checkbox(item, key="maint_" + item)
 
 # ===== 8 ECU =====
 if st.session_state.current_page == "8. ECU Support":
     st.header("ECU Support - Preparation Only")
     st.info("Does NOT flash, unlock, clone or program ECUs. Flashing requires OEM software + hardware + license.")
     for item in ["Identify ECU part number", "Record ECU software ID", "Save pre-repair scan", "Test battery/charging", "Obtain OEM programming procedure", "Use authorized files/equipment", "Confirm authorization/ownership", "Back up config where supported", "Follow recovery instructions", "Post-programming scan"]:
-        st.checkbox(item, key="ecu_"+item)
+        st.checkbox(item, key="ecu_" + item)
     st.subheader("Workshop Job + Cost")
-    job_number = st.text_input("Job number"); technician = st.text_input("Technician")
+    job_number = st.text_input("Job number")
+    technician = st.text_input("Technician")
     job_cost = st.number_input("Job cost (EUR)", min_value=0, value=0)
-    customer_concern = st.text_area("Customer complaint"); repairs = st.text_area("Repair performed"); verification = st.text_area("Post-repair verification - what test proved fix?")
+    customer_concern = st.text_area("Customer complaint")
+    repairs = st.text_area("Repair performed")
+    verification = st.text_area("Post-repair verification - what test proved fix?")
     if st.button("SAVE WORKSHOP RECORD"):
         conn.execute("INSERT INTO jobs (job_number, technician, concern, repairs, verification, date, cost) VALUES (?,?,?,?,?,?,?)", (job_number, technician, customer_concern, repairs, verification, datetime.now().isoformat(timespec="minutes"), float(job_cost)))
-        conn.commit(); st.success("Job saved.")
+        conn.commit()
+        st.success("Job saved.")
     try:
         db_jobs = pd.read_sql("SELECT * FROM jobs ORDER BY id DESC LIMIT 50", conn)
         if not db_jobs.empty:
-            st.dataframe(db_jobs, use_container_width=True); st.metric("Total Revenue", f"EUR {db_jobs['cost'].sum():.2f}")
-    except Exception: pass
+            st.dataframe(db_jobs, use_container_width=True)
+            st.metric("Total Revenue", f"EUR {db_jobs['cost'].sum():.2f}")
+    except Exception:
+        pass
 
 # ===== 9 CUSTOMERS =====
 if st.session_state.current_page == "9. Customers & Database":
     st.header("Customers & Vehicles - History + Service Records")
     try:
-        st.subheader("Customers"); st.dataframe(pd.read_sql("SELECT * FROM customers ORDER BY id DESC", conn), use_container_width=True)
-        st.subheader("Vehicles - Engine Code + ECU"); st.dataframe(pd.read_sql("SELECT vehicles.id, vehicles.customer_id, customers.name as customer_name, vehicles.make, vehicles.model, vehicles.engine_code, vehicles.ecu_id, vehicles.vin FROM vehicles LEFT JOIN customers ON vehicles.customer_id = customers.id ORDER BY vehicles.id DESC", conn), use_container_width=True)
-        st.subheader("Diagnoses - Status + Evidence"); st.dataframe(pd.read_sql("SELECT id, date, vin, vehicle, symptom, codes, status FROM diagnoses ORDER BY id DESC", conn), use_container_width=True)
-    except Exception as e: st.error(str(e))
-    st.divider(); st.subheader("Backup - Safe")
+        st.subheader("Customers")
+        st.dataframe(pd.read_sql("SELECT * FROM customers ORDER BY id DESC", conn), use_container_width=True)
+        st.subheader("Vehicles - Engine Code + ECU")
+        st.dataframe(pd.read_sql("SELECT vehicles.id, vehicles.customer_id, customers.name as customer_name, vehicles.make, vehicles.model, vehicles.engine_code, vehicles.ecu_id, vehicles.vin FROM vehicles LEFT JOIN customers ON vehicles.customer_id = customers.id ORDER BY vehicles.id DESC", conn), use_container_width=True)
+        st.subheader("Diagnoses - Status + Evidence")
+        st.dataframe(pd.read_sql("SELECT id, date, vin, vehicle, symptom, codes, status FROM diagnoses ORDER BY id DESC", conn), use_container_width=True)
+    except Exception as e:
+        st.error(str(e))
+    st.divider()
+    st.subheader("Backup - Safe")
     if st.button("CREATE SAFE BACKUP"):
         try:
-            tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".db"); tmp.close()
-            dest = sqlite3.connect(tmp.name); conn.backup(dest); dest.close()
-            with open(tmp.name, "rb") as f: data = f.read()
+            tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".db")
+            tmp.close()
+            dest = sqlite3.connect(tmp.name)
+            conn.backup(dest)
+            dest.close()
+            with open(tmp.name, "rb") as f:
+                data = f.read()
             os.unlink(tmp.name)
             st.download_button("DOWNLOAD SAFE BACKUP (garam.db)", data, file_name="garam.db", mime="application/octet-stream")
             st.success("Safe backup created - download it now.")
-        except Exception as e: st.error(f"Backup failed: {e}")
+        except Exception as e:
+            st.error(f"Backup failed: {e}")
     st.caption("Restore: Close app, replace garam.db next to app.py with backup, restart. Never restore while running.")
     st.subheader("Clear All - Type DELETE to Confirm")
     confirm_text = st.text_input("Type DELETE to enable clear-all", placeholder="DELETE")
@@ -534,7 +604,16 @@ if st.session_state.current_page == "9. Customers & Database":
         if confirm_text != "DELETE":
             st.error("Type DELETE exactly to confirm. Database NOT cleared.")
         else:
-            conn.execute("DELETE FROM customers"); conn.execute("DELETE FROM vehicles"); conn.execute("DELETE FROM diagnoses"); conn.execute("DELETE FROM tests"); conn.execute("DELETE FROM jobs"); conn.execute("DELETE FROM obd_logs"); conn.execute("DELETE FROM evidence"); conn.commit(); st.success("Cleared - you typed DELETE."); st.rerun()
+            conn.execute("DELETE FROM customers")
+            conn.execute("DELETE FROM vehicles")
+            conn.execute("DELETE FROM diagnoses")
+            conn.execute("DELETE FROM tests")
+            conn.execute("DELETE FROM jobs")
+            conn.execute("DELETE FROM obd_logs")
+            conn.execute("DELETE FROM evidence")
+            conn.commit()
+            st.success("Cleared - you typed DELETE.")
+            st.rerun()
 
 # ===== 10 REPORTS =====
 if st.session_state.current_page == "10. Reports":
@@ -548,15 +627,16 @@ if st.session_state.current_page == "10. Reports":
                 st.download_button("DOWNLOAD PDF REPORT WITH EVIDENCE", make_pdf(report), file_name="garam_report.pdf", mime="application/pdf")
             except Exception as e:
                 st.warning(f"PDF failed ({e}) - Use TXT below.")
-                st.download_button("DOWNLOAD TXT REPORT (Fallback)", f"GARAM V19\n{json.dumps(report, indent=2, ensure_ascii=False)}", file_name="garam_report.txt", mime="text/plain")
+                st.download_button("DOWNLOAD TXT REPORT (Fallback)", f"GARAM V19.1\n{json.dumps(report, indent=2, ensure_ascii=False)}", file_name="garam_report.txt", mime="text/plain")
         else:
-            st.download_button("DOWNLOAD TXT REPORT", f"GARAM V19\n{json.dumps(report, indent=2, ensure_ascii=False)}", file_name="garam_report.txt", mime="text/plain")
+            st.download_button("DOWNLOAD TXT REPORT", f"GARAM V19.1\n{json.dumps(report, indent=2, ensure_ascii=False)}", file_name="garam_report.txt", mime="text/plain")
     else:
         st.info("Run Diagnosis Fault Tree + Generate Report to get PDF with evidence.")
     st.subheader("History")
     try:
         st.dataframe(pd.read_sql("SELECT date, vin, vehicle, symptom, codes, status FROM diagnoses ORDER BY id DESC LIMIT 100", conn), use_container_width=True)
-    except Exception: pass
+    except Exception:
+        pass
 
 st.divider()
-st.caption("GARAM V19.0 - WORKSHOP MANAGEMENT AND DIAGNOSTIC ASSISTANCE SOFTWARE (PROTOTYPE). Evidence-based. Not a substitute for manufacturer diagnostics. Landing Page Edition - For strangers + mechanics.")
+st.caption("GARAM V19.1 - WORKSHOP MANAGEMENT AND DIAGNOSTIC ASSISTANCE SOFTWARE (PROTOTYPE). Evidence-based. Not a substitute for manufacturer diagnostics. Landing Page Edition - For strangers + mechanics.")
