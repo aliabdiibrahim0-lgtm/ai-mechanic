@@ -6,7 +6,6 @@ import sqlite3
 import os
 import tempfile
 from datetime import datetime, date
-
 try:
     from fpdf import FPDF
     HAS_PDF = True
@@ -19,80 +18,121 @@ except Exception:
     HAS_OBD = False
     obd = None
 
-st.set_page_config(page_title="GARAM AI MECHANIC PRO v12.1", page_icon="🔧", layout="wide")
-VERSION = "12.1"
+st.set_page_config(page_title="GARAM v17 - Diagnostic Engine", page_icon="🔧", layout="wide")
+VERSION = "17.0"
 DB_FILE = "garam.db"
 
+# WHITE + BLUE - KEEP v16 DESIGN, NO COSMETIC CHANGE
 st.markdown("""
 <style>
-.stApp { background: #0b1017; color: #e8edf2; }
-section[data-testid="stSidebar"] { background: #111a25; }
-h1, h2, h3 { color: #f2b84b; }
-div[data-testid="stMetric"] { background: #131e2b; padding: 12px; border-radius: 10px; }
-.stButton>button { border: 1px solid #d59b32; border-radius: 8px; }
+.stApp { background: #FFFFFF; color: #111111; }
+section[data-testid="stSidebar"] { background: #F2F5F9; border-right: 2px solid #1A56DB; }
+h1 { color: #1A56DB !important; font-size: 40px !important; font-weight: 800 !important; }
+h2 { color: #1A56DB !important; font-size: 28px !important; }
+h3 { color: #111111 !important; font-size: 22px !important; }
+p, li, label, div { font-size: 18px !important; color: #111111; line-height: 1.6; }
+div[data-testid="stMetric"] { background: #EEF2FF; padding: 16px; border-radius: 12px; border: 1px solid #1A56DB; }
+.stButton>button { background: #1A56DB !important; color: white !important; font-size: 18px !important; font-weight: 700; padding: 12px 20px; border-radius: 10px; }
+.stDownloadButton>button { background: #0E9F6E !important; color: white !important; font-size: 17px !important; font-weight: 700; }
 </style>
 """, unsafe_allow_html=True)
 
 def safe_pdf_text(s):
-    if s is None:
-        return ""
+    if s is None: return ""
     s = str(s)
-    for k, v in {"€": "EUR ", "🔴": "[RED]", "🟡": "[YELLOW]", "🟢": "[CHECK]", "🔧": "", "🔌": "", "👤": "", "🚗": "", "📜": "", "💾": "", "📄": "", "⬇️": "", "🗑️": "", "🧹": "", "🔄": "", "⚠️": "WARNING:", "✅": "OK", "❌": "X", "—": "-", "–": "-", "’": "'", "“": '"', "”": '"'}.items():
-        s = s.replace(k, v)
+    for k,v in {"€":"EUR ", "🔴":"[RED]", "🟡":"[YELLOW]", "—":"-", "–":"-", "’":"'", "“":'"', "”":'"'}.items():
+        s=s.replace(k,v)
     return s.encode("latin-1", errors="ignore").decode("latin-1")
 
 def get_db():
-    conn = sqlite3.connect(DB_FILE, check_same_thread=False)
+    conn=sqlite3.connect(DB_FILE, check_same_thread=False)
     conn.execute("CREATE TABLE IF NOT EXISTS customers (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, phone TEXT, created TEXT)")
-    conn.execute("CREATE TABLE IF NOT EXISTS vehicles (id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id INTEGER, make TEXT, model TEXT, year INTEGER, engine TEXT, fuel TEXT, mileage INTEGER, vin TEXT, created TEXT)")
-    conn.execute("CREATE TABLE IF NOT EXISTS diagnoses (id INTEGER PRIMARY KEY AUTOINCREMENT, vin TEXT, vehicle TEXT, symptom TEXT, codes TEXT, date TEXT, status TEXT, report_json TEXT)")
+    conn.execute("CREATE TABLE IF NOT EXISTS vehicles (id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id INTEGER, make TEXT, model TEXT, year INTEGER, engine TEXT, fuel TEXT, mileage INTEGER, vin TEXT, engine_code TEXT, ecu_id TEXT, created TEXT)")
+    conn.execute("CREATE TABLE IF NOT EXISTS diagnoses (id INTEGER PRIMARY KEY AUTOINCREMENT, vin TEXT, vehicle TEXT, symptom TEXT, codes TEXT, date TEXT, status TEXT, evidence TEXT, report_json TEXT)")
+    conn.execute("CREATE TABLE IF NOT EXISTS evidence (id INTEGER PRIMARY KEY AUTOINCREMENT, vin TEXT, code TEXT, test_name TEXT, expected TEXT, measured TEXT, verdict TEXT, date TEXT)")
     conn.execute("CREATE TABLE IF NOT EXISTS tests (id INTEGER PRIMARY KEY AUTOINCREMENT, component TEXT, circuit TEXT, instrument TEXT, expected TEXT, measured TEXT, result TEXT, notes TEXT, time TEXT)")
     conn.execute("CREATE TABLE IF NOT EXISTS jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, job_number TEXT, technician TEXT, concern TEXT, repairs TEXT, verification TEXT, date TEXT, cost REAL)")
     conn.execute("CREATE TABLE IF NOT EXISTS obd_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, vin TEXT, rpm TEXT, coolant TEXT, speed TEXT, fuel_trim TEXT, voltage TEXT, codes TEXT, date TEXT)")
     conn.commit()
     return conn
-conn = get_db()
+conn=get_db()
 
-COSTS = {"P0100": (120, 250), "P0101": (80, 200), "P0110": (60, 150), "P0115": (70, 180), "P0128": (150, 350), "P0130": (120, 280), "P0171": (80, 300), "P0172": (100, 350), "P0201": (150, 400), "P0300": (100, 500), "P0301": (80, 300), "P0325": (120, 300), "P0335": (100, 280), "P0340": (120, 300), "P0401": (150, 500), "P0402": (150, 500), "P0420": (400, 1200), "P0442": (40, 150), "P0455": (40, 200), "P0500": (100, 250), "P0562": (80, 350), "P0700": (200, 800), "P0299": (250, 900), "P2002": (200, 900), "P0087": (200, 700), "P0606": (500, 1500), "P2459": (150, 600), "P0016": (300, 1000)}
+# ============ v17 FAULT TREES - REAL DIAGNOSTIC LOGIC ============
+# Each code: ordered tests, expected value, what PASS/FAIL means for each cause
+FAULT_TREES = {
+    "P0299": {
+        "name": "Turbo Underboost",
+        "warning": "Do NOT replace turbo on P0299 alone. 70% of P0299 are leaks / actuator / sensors, not turbo itself.",
+        "causes": ["Boost pipe / intercooler leak", "Turbo actuator / wastegate fault", "MAP / MAF sensor error", "Exhaust restriction", "Turbocharger mechanical fault", "Vacuum supply fault"],
+        "tests": [
+            {"name": "Visual boost pipes + intercooler leak check", "expected": "No leak, no oil, no split hose, clamps tight", "method": "Visual + feel + listen for hiss under load. Smoke test if available.", "pass_means": "Boost leak UNLIKELY", "fail_means": "Boost leak SUPPORTED - repair leak first, retest"},
+            {"name": "Boost pressure - Requested vs Actual at 2500 RPM under load", "expected": "Actual within 0.2 bar of requested. Example: Requested 1.4 bar, Actual 1.2-1.6 bar", "method": "Scan tool live data: Requested Boost vs Actual Boost. Record both numbers.", "pass_means": "Boost system delivering - turbo + actuator likely OK", "fail_means": "Underboost CONFIRMED - go to next tests"},
+            {"name": "Turbo actuator / wastegate movement", "expected": "Actuator rod moves smoothly full travel, no sticking", "method": "Ignition ON/OFF cycle, or actuator test with scan tool. Watch rod.", "pass_means": "Actuator OK", "fail_means": "Actuator / wastegate SUPPORTED"},
+            {"name": "MAP sensor reading - Key ON Engine OFF", "expected": "MAP approx local barometric pressure, e.g. 950-1050 mbar", "method": "Scan tool: MAP at KOEO. Compare to weather / baro.", "pass_means": "MAP sensor plausible", "fail_means": "MAP sensor error SUPPORTED"},
+            {"name": "MAF reading at idle + 2500 RPM", "expected": "MAF rises smoothly with RPM, no drop / flat line. Compare to OEM spec for engine size.", "method": "Scan tool live data MAF. Record idle and 2500 values.", "pass_means": "MAF plausible", "fail_means": "MAF error SUPPORTED"},
+            {"name": "Exhaust back-pressure / DPF restriction check", "expected": "No high back-pressure, DPF soot not critical, no P2002", "method": "Check DPF soot, diff pressure, exhaust. Use DPF Gate.", "pass_means": "Exhaust restriction UNLIKELY", "fail_means": "Exhaust restriction SUPPORTED - fix DPF/exhaust first"},
+        ]
+    },
+    "P0300": {
+        "name": "Random Misfire",
+        "warning": "Do NOT replace all coils/plugs. Find WHICH cylinder first.",
+        "causes": ["Ignition - coil/plug", "Fuel - injector / pressure", "Vacuum leak", "Compression / mechanical", "Sensor - MAF / O2"],
+        "tests": [
+            {"name": "Misfire counter per cylinder", "expected": "Identify 1-2 cylinders with high counts, others near 0", "method": "Scan tool misfire counters. Record per cylinder.", "pass_means": "If all cylinders equal, suspect fuel / vacuum / sensor, not 1 coil", "fail_means": "Specific cylinder misfire SUPPORTED - focus on that cylinder"},
+            {"name": "Swap test - Coil + Plug from misfiring cylinder to good cylinder", "expected": "Misfire moves with swapped part = that part is faulty. Misfire stays = not that part.", "method": "Swap coil+plug, clear, drive, recheck counters. This is the gold test.", "pass_means": "If misfire stays, coil/plug ruled OUT for that cylinder", "fail_means": "If misfire moves, coil/plug SUPPORTED"},
+            {"name": "Fuel pressure + Fuel trims", "expected": "Fuel pressure within OEM spec. Fuel trims within +-10%", "method": "Scan tool fuel trims + fuel pressure gauge if available.", "pass_means": "Fuel delivery plausible", "fail_means": "Fuel fault SUPPORTED"},
+            {"name": "Vacuum leak - Smoke test", "expected": "No smoke leak from intake, PCV, brake booster hoses", "method": "Approved smoke test.", "pass_means": "Vacuum leak UNLIKELY", "fail_means": "Vacuum leak SUPPORTED"},
+            {"name": "Compression test on misfiring cylinder", "expected": "Within OEM spec, and within 10-15% of other cylinders", "method": "Compression gauge, warm engine, throttle open.", "pass_means": "Mechanical OK", "fail_means": "Mechanical / compression SUPPORTED - do leak-down"},
+        ]
+    },
+    "P0171": {
+        "name": "System Too Lean Bank 1",
+        "warning": "Lean does NOT mean replace O2 sensor. Lean means too much air or too little fuel.",
+        "causes": ["Vacuum / unmetered air leak", "Low fuel pressure", "MAF under-reading", "PCV leak", "Exhaust leak before O2"],
+        "tests": [
+            {"name": "Fuel trims at idle vs 2500 RPM", "expected": "Record STFT + LTFT at idle and at 2500. If trims improve at 2500, suspect vacuum leak. If same, suspect fuel / MAF.", "method": "Scan tool live data.", "pass_means": "Pattern tells cause - see interpretation", "fail_means": "High positive trims CONFIRM lean"},
+            {"name": "Smoke test intake + PCV + brake booster", "expected": "No smoke leak", "method": "Approved smoke test.", "pass_means": "Vacuum leak UNLIKELY", "fail_means": "Vacuum leak SUPPORTED"},
+            {"name": "Fuel pressure test", "expected": "Within OEM spec for this engine code. Record bar value.", "method": "Fuel pressure gauge or scan tool fuel rail pressure.", "pass_means": "Fuel pressure OK", "fail_means": "Low fuel pressure SUPPORTED"},
+            {"name": "MAF reading vs expected", "expected": "MAF at idle plausible for engine size. Compare to known-good or OEM.", "method": "Scan tool MAF at idle + 2500.", "pass_means": "MAF plausible", "fail_means": "MAF under-reading SUPPORTED"},
+        ]
+    },
+    "P0420": {
+        "name": "Catalyst Efficiency Below Threshold",
+        "warning": "P0420 alone NEVER proves catalyst is bad. Fix misfire / lean / rich first, then retest catalyst.",
+        "causes": ["Catalyst deterioration - LAST conclusion", "Exhaust leak", "O2 sensor slow / faulty", "Engine misfire / fuel fault causing catalyst damage"],
+        "tests": [
+            {"name": "Check for other codes first - P0300, P0171, P0172, P0401", "expected": "No other codes. If other codes exist, fix those FIRST.", "method": "Full scan all modules.", "pass_means": "No other faults - catalyst test valid", "fail_means": "Other faults SUPPORTED as root cause - fix those, clear, drive, recheck P0420"},
+            {"name": "O2 sensor waveform - Bank 1 Sensor 1 vs Sensor 2", "expected": "Sensor 1 switches fast. Sensor 2 should be steady / slow if catalyst working. If Sensor 2 mirrors Sensor 1, catalyst not working.", "method": "Oscilloscope or scan tool graph O2S1 vs O2S2 at 2500 RPM.", "pass_means": "Catalyst working - O2 sensor fault more likely", "fail_means": "Catalyst efficiency SUPPORTED as failed - only after other tests pass"},
+            {"name": "Exhaust leak check before catalyst", "expected": "No leak, no ticking, no soot marks", "method": "Visual + listen cold start.", "pass_means": "Exhaust leak UNLIKELY", "fail_means": "Exhaust leak SUPPORTED - repair leak, retest"},
+        ]
+    },
+    "P2002": {
+        "name": "DPF Efficiency Below Threshold",
+        "warning": "DO NOT force regen until DPF Gate passed. Regen with oil dilution / sensor fault can damage engine.",
+        "causes": ["DPF soot overload", "DPF differential pressure sensor fault", "Temperature sensor fault", "Short-trip driving pattern", "Oil dilution"],
+        "tests": [
+            {"name": "DPF Safety Gate - 7 checks", "expected": "All 7 Gate checks passed - see Guided Tests tab", "method": "Gate checklist in Guided Tests.", "pass_means": "Gate passed - may consider OEM procedure only", "fail_means": "Gate NOT passed - DO NOT regen"},
+            {"name": "Soot load + Differential pressure", "expected": "Record soot grams + diff pressure mbar at idle and 2500. Compare to OEM limit.", "method": "Scan tool DPF data.", "pass_means": "Soot within limit - sensor fault more likely", "fail_means": "Soot high SUPPORTED"},
+            {"name": "Oil level + Oil dilution check", "expected": "Oil level NOT rising, no diesel smell in oil, not overfilled", "method": "Dipstick + smell + level history.", "pass_means": "Oil dilution UNLIKELY", "fail_means": "Oil dilution SUPPORTED - change oil, do NOT regen until fixed"},
+            {"name": "DPF temp sensors - pre and post", "expected": "Temps rise plausibly during drive, sensors agree at cold soak", "method": "Scan tool DPF temps cold + warm.", "pass_means": "Sensors plausible", "fail_means": "Temp sensor fault SUPPORTED"},
+        ]
+    },
+}
+COSTS = {"P0299": (250, 900), "P0300": (100, 500), "P0171": (80, 300), "P0420": (400, 1200), "P2002": (200, 900), "P0301": (80, 300), "P0401": (150, 500), "P0562": (80, 350), "P0087": (200, 700)}
 def cost_for(code):
     if code in COSTS:
         lo, hi = COSTS[code]
-        return f"EUR {lo} - EUR {hi} (parts + labour, estimate)"
-    return "Cost: Ask garage - manufacturer specific"
+        return f"EUR {lo} - EUR {hi} (estimate, depends on test result)"
+    return "Cost: Depends on test result - do not quote until tests done"
 
-# --- PROFESSIONAL DANGER + CONFIDENCE ---
-def danger_level(codes, warnings, symptom=""):
-    if "Oil pressure" in warnings:
-        return "RED - STOP ENGINE IMMEDIATELY - Oil pressure warning. Do not drive."
-    if "Coolant temperature" in warnings or symptom == "Overheating":
-        return "RED - STOP - Overheating risk. Allow to cool. Do not open hot coolant cap."
-    if "Brake warning" in warnings:
-        return "RED - STOP - Brake warning. Do not drive if braking is impaired."
-    if "P0335" in codes or "P0340" in codes:
-        return "RED - Crank/Cam sensor fault - Engine may stall / not start."
-    if "P0087" in codes:
-        return "RED - Low fuel pressure - Engine may stall."
-    if "P0606" in codes:
-        return "RED - ECU processor fault - Specialist check with OEM data required."
-    if codes or warnings:
-        return "YELLOW - GO TO GARAGE SOON - Drive carefully, avoid high load. P0420 catalyst alone is NOT a stop-driving fault."
-    return "NO URGENT FAULT FOUND IN ENTERED DATA - This does NOT mean vehicle is safe. No codes entered does not equal no fault."
-
-def confidence_for(code, symptom, warnings, notes):
-    # Professional confidence: code alone = Low, code + matching symptom = Medium, code + symptom + warning + notes = High, never Confirmed without test
-    score = 1
-    symptom_map = {"P0300": ["Rough idle", "Poor acceleration"], "P0301": ["Rough idle"], "P0171": ["Rough idle", "Poor acceleration"], "P0299": ["Turbo / no power", "Poor acceleration"], "P2002": ["DPF warning"], "P0420": ["Excessive fuel consumption"], "P0562": ["Battery / charging warning"], "P0401": ["Poor acceleration"]}
-    if symptom in symptom_map.get(code, []):
-        score += 1
-    if "Check engine" in warnings:
-        score += 1
-    if notes and len(notes.strip()) > 10:
-        score += 1
-    if score <= 1:
-        return "Low - Code only, no matching symptom. Needs verification."
-    if score == 2:
-        return "Medium - Code + matching symptom or warning. Still needs test."
-    return "High - Code + symptom + warning/notes align. Still NEEDS VERIFICATION by test - not confirmed."
+def danger_from_measurements(measurements_text):
+    t = measurements_text.lower()
+    # RED only from MEASURED dangerous values, not code alone
+    if "oil pressure 0" in t or "oil 0 bar" in t:
+        return "RED - MEASURED oil pressure 0 - STOP ENGINE"
+    if "coolant 12" in t or "coolant 130" in t or "125c" in t or "130c" in t:
+        return "RED - MEASURED overheating - STOP"
+    return None
 
 def make_pdf(report):
     pdf = FPDF()
@@ -100,74 +140,26 @@ def make_pdf(report):
     pdf.set_font("Helvetica", "B", 18)
     pdf.cell(0, 12, safe_pdf_text("GARAM AI MECHANIC"), new_x="LMARGIN", new_y="NEXT")
     pdf.set_font("Helvetica", "", 11)
-    pdf.cell(0, 8, safe_pdf_text(f"PROFESSIONAL WORKSHOP REPORT - v{VERSION}"), new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(0, 8, safe_pdf_text(f"PROFESSIONAL REPORT - v{VERSION} - DIAGNOSTIC ENGINE"), new_x="LMARGIN", new_y="NEXT")
     pdf.cell(0, 8, safe_pdf_text(f"Generated: {report['generated']}"), new_x="LMARGIN", new_y="NEXT")
     pdf.cell(0, 8, safe_pdf_text(f"Vehicle: {report['vehicle']}"), new_x="LMARGIN", new_y="NEXT")
-    pdf.cell(0, 8, safe_pdf_text(f"Symptom: {report['symptom']} | Timing: {report['timing']}"), new_x="LMARGIN", new_y="NEXT")
-    pdf.multi_cell(0, 8, safe_pdf_text(f"Diagnosis Status: {report.get('status','NEEDS VERIFICATION')}"))
+    pdf.cell(0, 8, safe_pdf_text(f"Symptom: {report['symptom']}"), new_x="LMARGIN", new_y="NEXT")
+    pdf.multi_cell(0, 8, safe_pdf_text(f"Status: {report.get('status','')}"))
     pdf.multi_cell(0, 8, safe_pdf_text(f"Danger: {report.get('danger','')}"))
     pdf.ln(4)
     pdf.set_font("Helvetica", "B", 13)
-    pdf.cell(0, 10, safe_pdf_text("Fault Code Analysis - Possible Causes, Not Confirmed Faults"), new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(0, 10, safe_pdf_text("Evidence - Tests Done"), new_x="LMARGIN", new_y="NEXT")
     pdf.set_font("Helvetica", "", 10)
-    for item in report["fault_codes"]:
-        pdf.multi_cell(0, 6, safe_pdf_text(f"{item['code']} - {item['description']}\nConfidence: {item.get('confidence','')}\nCost: {item.get('cost','')}\nPossible Causes: {', '.join(item['possible_causes'])}\nTests Still Required: {', '.join(item['tests'])}\n"))
-    pdf.set_font("Helvetica", "B", 13)
-    pdf.cell(0, 10, safe_pdf_text("Tests Still Required"), new_x="LMARGIN", new_y="NEXT")
-    pdf.set_font("Helvetica", "", 10)
-    for c in report["recommended_checks"]:
-        pdf.multi_cell(0, 6, safe_pdf_text(f"- {c}"))
+    for e in report.get("evidence", []):
+        pdf.multi_cell(0, 6, safe_pdf_text(f"{e['code']} - {e['test_name']} - Measured: {e['measured']} - Verdict: {e['verdict']}"))
     pdf.ln(4)
     pdf.multi_cell(0, 6, safe_pdf_text(f"Notes: {report['technician_notes']}\n\n{report['disclaimer']}"))
     return bytes(pdf.output())
 
-OBD = {
-    "P0100": {"name": "Mass Air Flow Circuit", "causes": ["MAF sensor fault", "Damaged wiring", "Poor connector"], "tests": ["Inspect MAF connector/wiring", "Check power/ground per OEM", "Compare airflow vs OEM spec"]},
-    "P0101": {"name": "Mass Air Flow Range/Performance", "causes": ["Dirty MAF", "Air leak", "Blocked air filter"], "tests": ["Inspect air filter", "Inspect intake pipes", "Check for unmetered air"]},
-    "P0110": {"name": "Intake Air Temperature Sensor", "causes": ["IAT sensor failure", "Open/short circuit"], "tests": ["Compare cold-soak vs ambient", "Inspect connector", "Check circuit per diagram"]},
-    "P0115": {"name": "Coolant Temperature Sensor Circuit", "causes": ["ECT sensor fault", "Wiring damage"], "tests": ["Check coolant cold", "Compare cold-soak vs ambient", "Inspect wiring"]},
-    "P0128": {"name": "Coolant Temp Below Thermostat Regulation", "causes": ["Thermostat stuck open", "ECT error", "Low coolant"], "tests": ["Check coolant cold", "Monitor warm-up", "Check thermostat per OEM"]},
-    "P0130": {"name": "Oxygen Sensor Circuit Bank 1 Sensor 1", "causes": ["O2 sensor fault", "Wiring damage", "Exhaust leak"], "tests": ["Inspect wiring", "Check exhaust leaks", "Test heater circuit"]},
-    "P0171": {"name": "System Too Lean Bank 1", "causes": ["Vacuum leak", "Low fuel pressure", "MAF error", "PCV leak"], "tests": ["Inspect vacuum/PCV hoses", "Check fuel trims", "Smoke-test intake", "Check fuel pressure per OEM"]},
-    "P0172": {"name": "System Too Rich Bank 1", "causes": ["Leaking injector", "High fuel pressure", "MAF error"], "tests": ["Review fuel trims", "Check fuel pressure", "Inspect purge valve"]},
-    "P0201": {"name": "Injector Circuit Cylinder 1", "causes": ["Injector fault", "Connector/wiring fault"], "tests": ["Inspect injector connector", "Check wiring per OEM", "Use approved test equipment"]},
-    "P0300": {"name": "Random/Multiple Cylinder Misfire", "causes": ["Ignition problem", "Fuel delivery", "Vacuum leak", "Compression"], "tests": ["Check misfire counters", "Inspect plugs/coils", "Check fuel delivery", "Check compression"]},
-    "P0301": {"name": "Cylinder 1 Misfire", "causes": ["Spark plug", "Coil", "Injector", "Compression"], "tests": ["Inspect cyl 1 plug", "Check coil/connector", "Check injector", "Compression test if needed"]},
-    "P0325": {"name": "Knock Sensor Circuit", "causes": ["Knock sensor fault", "Wiring damage"], "tests": ["Inspect wiring", "Check mounting", "Follow OEM procedure"]},
-    "P0335": {"name": "Crankshaft Position Sensor Circuit", "causes": ["Crank sensor fault", "Wiring damage"], "tests": ["Check RPM while cranking", "Inspect wiring", "Check signal"]},
-    "P0340": {"name": "Camshaft Position Sensor Circuit", "causes": ["Cam sensor fault", "Wiring", "Timing"], "tests": ["Check connector", "Review cam/crank sync", "Inspect timing"]},
-    "P0016": {"name": "Crank/Cam Correlation", "causes": ["Timing chain stretch", "VVT fault", "Sensor fault"], "tests": ["Check cam/crank sync", "Inspect timing per OEM", "Check VVT solenoid"]},
-    "P0401": {"name": "EGR Flow Insufficient", "causes": ["Blocked EGR passages", "EGR valve fault"], "tests": ["Inspect passages", "Test valve", "Check feedback data"]},
-    "P0402": {"name": "EGR Flow Excessive", "causes": ["EGR stuck open", "Control fault"], "tests": ["Test EGR valve", "Check control signal"]},
-    "P0420": {"name": "Catalyst Efficiency Below Threshold", "causes": ["Catalyst deterioration - NOT confirmed", "Exhaust leak", "O2 sensor problem", "Misfire - fix misfire first"], "tests": ["Resolve misfires first - Do NOT replace catalyst for P0420 alone", "Check fuel mixture", "Inspect exhaust leaks", "Review O2 signals"]},
-    "P0442": {"name": "EVAP Small Leak", "causes": ["Fuel cap seal", "EVAP hose leak", "Purge valve"], "tests": ["Inspect fuel cap", "Inspect hoses", "Approved smoke test"]},
-    "P0455": {"name": "EVAP Large Leak", "causes": ["Disconnected hose", "Fuel cap", "Vent valve"], "tests": ["Inspect connections", "Inspect fuel cap", "Approved smoke test"]},
-    "P0500": {"name": "Vehicle Speed Sensor", "causes": ["Speed sensor fault", "Wiring", "Tone ring"], "tests": ["Compare wheel speeds", "Inspect wiring", "Inspect tone ring"]},
-    "P0562": {"name": "System Voltage Low", "causes": ["Weak battery", "Alternator fault", "Poor ground"], "tests": ["Test battery", "Test charging under load", "Inspect terminals/grounds"]},
-    "P0700": {"name": "Transmission Control System Request", "causes": ["Transmission module fault stored"], "tests": ["Scan transmission module directly", "Retrieve manufacturer codes", "Review live data"]},
-    "P0299": {"name": "Turbo Underboost", "causes": ["Boost leak", "Actuator fault", "Wastegate stuck"], "tests": ["Inspect boost pipes/intercooler", "Check actuator", "Check boost vs OEM spec"]},
-    "P2002": {"name": "DPF Efficiency Below Threshold", "causes": ["DPF soot load - check Gate", "Sensor fault", "Short trips"], "tests": ["DO NOT force regen until DPF Gate passed", "Check soot, diff pressure, oil dilution, sensors", "Follow OEM only"]},
-    "P0087": {"name": "Fuel Rail Pressure Too Low", "causes": ["Fuel pump fault", "Blocked filter", "Leaking injector"], "tests": ["Check fuel pressure live data", "Inspect filter/pump", "Check for leaks"]},
-    "P0606": {"name": "ECU Processor Fault", "causes": ["ECU internal fault", "Voltage spike"], "tests": ["Check voltage/grounds", "Clear and re-scan", "Refer to OEM - no DIY flash"]},
-    "P2459": {"name": "DPF Regeneration Frequency", "causes": ["Short trips", "DPF loading", "Sensor fault"], "tests": ["Review driving pattern", "Check DPF data", "Use DPF Gate before any regen"]},
-}
-SYMPTOMS = {
-    "Engine will not start": ["Check battery/cranking", "Check fuel supply/pressure", "Check crank RPM signal", "Check ignition/injection commands", "Check compression/timing"],
-    "Rough idle": ["Scan all modules", "Review fuel trims", "Inspect vacuum/PCV", "Check misfire counters", "Check ignition/compression"],
-    "Overheating": ["Stop if unsafe", "Cool completely before checking coolant", "Inspect leaks", "Check fan", "Check thermostat/water pump per OEM"],
-    "Poor acceleration": ["Scan codes", "Review throttle/airflow", "Check fuel delivery", "Inspect boost/intake leaks", "Check transmission"],
-    "Excessive fuel consumption": ["Review fuel trims", "Check coolant temp", "Inspect MAF/MAP", "Check O2 sensor", "Inspect injectors/purge"],
-    "Battery / charging warning": ["Test battery", "Measure charging under load", "Check voltage drop", "Inspect alternator", "Scan charging modules"],
-    "Brake warning": ["Do not drive if braking impaired", "Check fluid safely", "Inspect leaks", "Scan ABS", "Inspect brakes"],
-    "Transmission slipping": ["Scan transmission module", "Review temp/speed", "Inspect leaks", "Check fluid per OEM", "Investigate wiring/sensors"],
-    "Turbo / no power": ["Inspect boost pipes", "Check actuator", "Scan P0299", "Check DPF - use Gate", "Check air filter"],
-    "DPF warning": ["DO NOT force regen/highway drive until Gate passed", "Check soot, diff pressure, oil dilution, sensors", "Follow OEM only"],
-}
-PID_GUIDE = {"Engine RPM": "Warm idle often 600-1000 RPM, specs vary.", "Coolant Temperature": "Many engines 80-105C warm. Verify OEM.", "Intake Air Temperature": "Cold soak vs ambient.", "Short Term Fuel Trim": "Large persistent corrections need investigation.", "Long Term Fuel Trim": "Persistent +-10% justifies checks.", "MAF": "Per engine size/load/OEM.", "MAP": "Key-on engine-off vs barometric.", "Control Module Voltage": "Low voltage causes misleading faults.", "Throttle Position": "Commanded vs actual.", "Vehicle Speed": "Compare wheel speeds.", "DPF Soot Load": "High soot alone is NOT permission to regen - check Gate.", "Boost Pressure": "Actual vs requested boost."}
 if "report" not in st.session_state:
     st.session_state.report = None
-if "obd_data" not in st.session_state:
-    st.session_state.obd_data = None
+if "evidence" not in st.session_state:
+    st.session_state.evidence = []
 if "obd_connected" not in st.session_state:
     st.session_state.obd_connected = False
 if "clear_confirm" not in st.session_state:
@@ -175,16 +167,15 @@ if "clear_confirm" not in st.session_state:
 
 def validate_vin(vin):
     vin = vin.strip().upper()
-    if not vin:
-        return None, "No VIN supplied."
-    if not re.fullmatch(r"[A-HJ-NPR-Z0-9]{17}", vin):
-        return False, "VIN invalid. 17 chars, excludes I, O, Q."
+    if not vin: return None, "No VIN supplied."
+    if not re.fullmatch(r"[A-HJ-NPR-Z0-9]{17}", vin): return False, "VIN invalid. 17 chars, excludes I, O, Q."
     return True, "VIN format accepted."
-def create_report(vehicle, symptom, timing, warnings, codes, notes, checks, danger, status):
-    return {"application": "GARAM AI MECHANIC", "version": VERSION, "generated": datetime.now().isoformat(timespec="seconds"), "vehicle": vehicle, "symptom": symptom, "timing": timing, "warning_lights": warnings, "fault_codes": codes, "technician_notes": notes, "recommended_checks": checks, "danger": danger, "status": status, "disclaimer": "Advanced diagnostic and workshop-support only. Not a substitute for manufacturer-specific diagnostics. Possible causes are not confirmed faults. Verify procedures, specs, wiring and repairs using manufacturer service information."}
 
-st.sidebar.title("GARAM AI")
-st.sidebar.caption(f"PRO WORKSHOP - v{VERSION}")
+# SIDEBAR - MENU + VEHICLE ID - v17 adds Engine Code + ECU ID
+st.sidebar.title("GARAM AI MECHANIC")
+st.sidebar.caption(f"PRO v{VERSION} - Diagnostic Engine")
+page = st.sidebar.radio("CHOOSE SECTION", ["1. Diagnosis - Fault Tree Engine", "2. OBD-II Library", "3. Live OBD Connection", "4. Live Data CSV", "5. Guided Tests + DPF Gate", "6. Wiring Tests + Evidence", "7. Service Planner", "8. ECU Support", "9. Customers & Database", "10. Reports"], index=0)
+st.sidebar.divider()
 st.sidebar.subheader("Customer")
 new_cust_name = st.sidebar.text_input("New customer name")
 new_cust_phone = st.sidebar.text_input("New customer phone")
@@ -192,194 +183,172 @@ if st.sidebar.button("Save New Customer"):
     if new_cust_name:
         conn.execute("INSERT INTO customers (name, phone, created) VALUES (?,?,?)", (new_cust_name, new_cust_phone, datetime.now().isoformat(timespec="minutes")))
         conn.commit(); st.sidebar.success(f"Saved {new_cust_name}"); st.rerun()
-    else:
-        st.sidebar.warning("Enter name first")
+    else: st.sidebar.warning("Enter name first")
 cust_rows = conn.execute("SELECT id, name, phone FROM customers ORDER BY id DESC").fetchall()
-cust_options = ["Walk-in (no customer)"] + [f"{r[0]} - {r[1]} ({r[2]})" for r in cust_rows]
-selected_cust = st.sidebar.selectbox("Select Customer for this vehicle", cust_options)
-selected_cust_id = None
-selected_cust_name = "Walk-in"
-if selected_cust != "Walk-in (no customer)":
+cust_options = ["Walk-in"] + [f"{r[0]} - {r[1]} ({r[2]})" for r in cust_rows]
+selected_cust = st.sidebar.selectbox("Select Customer", cust_options)
+selected_cust_id = None; selected_cust_name = "Walk-in"
+if selected_cust != "Walk-in":
     try:
-        selected_cust_id = int(selected_cust.split(" - ")[0])
-        selected_cust_name = selected_cust
-    except Exception:
-        pass
-st.sidebar.divider()
-st.sidebar.subheader("Vehicle")
-make = st.sidebar.selectbox("Vehicle manufacturer", ["Unknown", "Toyota", "Ford", "Volkswagen", "BMW", "Mercedes-Benz", "Honda", "Hyundai", "Kia", "Nissan", "Renault", "Peugeot", "Fiat", "Opel", "Audi", "Volvo", "Other"])
-model = st.sidebar.text_input("Vehicle model")
+        selected_cust_id = int(selected_cust.split(" - ")[0]); selected_cust_name = selected_cust
+    except Exception: pass
+st.sidebar.subheader("Vehicle Identification - REQUIRED for correct specs")
+make = st.sidebar.selectbox("Manufacturer", ["Unknown", "Toyota", "Ford", "Volkswagen", "BMW", "Mercedes-Benz", "Honda", "Hyundai", "Kia", "Nissan", "Renault", "Peugeot", "Fiat", "Opel", "Audi", "Volvo", "Other"])
+model = st.sidebar.text_input("Model")
 year = st.sidebar.number_input("Model year", min_value=1950, max_value=date.today().year + 1, value=2018)
 engine = st.sidebar.text_input("Engine / displacement")
+engine_code = st.sidebar.text_input("Engine Code - e.g. OM651, N47, 1.6 HDi - CRITICAL for specs")
+ecu_id = st.sidebar.text_input("ECU ID / Part Number - from scan tool")
 fuel = st.sidebar.selectbox("Fuel type", ["Unknown", "Petrol", "Diesel", "Hybrid", "Electric", "LPG/CNG"])
 mileage = st.sidebar.number_input("Mileage (km)", min_value=0, max_value=2000000, value=120000, step=1000)
 vin = st.sidebar.text_input("VIN (optional)", max_chars=17)
 if vin:
     valid, message = validate_vin(vin)
     st.sidebar.success(message) if valid else st.sidebar.warning(message)
+if not engine_code:
+    st.sidebar.warning("Enter Engine Code - specs differ by engine. Without it, diagnosis is generic only.")
 if st.sidebar.button("Save Vehicle to Database"):
-    conn.execute("INSERT INTO vehicles (customer_id, make, model, year, engine, fuel, mileage, vin, created) VALUES (?,?,?,?,?,?,?,?,?)", (selected_cust_id, make, model, int(year), engine, fuel, int(mileage), vin.upper() if vin else "", datetime.now().isoformat(timespec="minutes")))
-    conn.commit(); st.sidebar.success(f"Vehicle saved - linked to customer ID: {selected_cust_id}")
-if vin:
-    hist = conn.execute("SELECT date, symptom, codes FROM diagnoses WHERE vin=? ORDER BY id DESC LIMIT 5", (vin.upper(),)).fetchall()
-    if hist:
-        st.sidebar.subheader("History for this VIN")
-        for h in hist:
-            st.sidebar.caption(f"{h[0]} - {h[1]} - {h[2]}")
+    conn.execute("INSERT INTO vehicles (customer_id, make, model, year, engine, fuel, mileage, vin, engine_code, ecu_id, created) VALUES (?,?,?,?,?,?,?,?,?,?,?)", (selected_cust_id, make, model, int(year), engine, fuel, int(mileage), vin.upper() if vin else "", engine_code, ecu_id, datetime.now().isoformat(timespec="minutes")))
+    conn.commit(); st.sidebar.success(f"Vehicle saved - linked to customer {selected_cust_id} - Engine {engine_code}")
 
 st.title("GARAM AI MECHANIC")
-st.subheader("PROFESSIONAL WORKSHOP EDITION - v12.1")
-st.caption("WORKSHOP DIAGNOSTIC MANAGEMENT SYSTEM | AI Diagnosis + Live OBD-II + Customers & Vehicles + Professional Reports | Advanced support, not a substitute for manufacturer diagnostics.")
-# Professional concept bar
+st.subheader("Professional Workshop Edition - v17.0 - Diagnostic Engine")
+st.caption("WORKSHOP DIAGNOSTIC MANAGEMENT SYSTEM | Fault Trees + Evidence + Tests | Not a substitute for manufacturer diagnostics. 6/10 prototype -> working to 9/10 with evidence.")
 c1, c2, c3, c4 = st.columns(4)
-c1.metric("AI Diagnosis", "Faults + Symptoms + Guided Tests")
-c2.metric("Live OBD-II", "Codes + Sensors + Live Readings")
-c3.metric("Customers & Vehicles", "History + Service Records")
-c4.metric("Professional Reports", "PDF Diagnosis + Repair Reports")
-tabs = st.tabs(["Diagnosis", "OBD-II Library", "Live OBD Connection", "Live Data CSV", "Guided Tests", "Wiring Tests", "Service Planner", "ECU Support", "Customers & DB", "Reports"])
+c1.metric("Fault Trees", "P0299 / P0300 / P0171 / P0420 / P2002")
+c2.metric("Evidence", f"{len(st.session_state.evidence)} tests recorded")
+c3.metric("Customers & Vehicles", "History + Engine Code + ECU")
+c4.metric("Reports", "PDF with Evidence")
+st.divider()
 
-with tabs[0]:
-    st.header("Advanced vehicle diagnosis")
-    st.info("Diagnosis Status: NEEDS VERIFICATION - This system lists possible causes and tests still required. It never confirms a fault from a code alone.")
+# 1 DIAGNOSIS - FAULT TREE ENGINE
+if page == "1. Diagnosis - Fault Tree Engine":
+    st.header("1. Diagnosis - Fault Tree Engine - Evidence Based")
+    st.info("How it works: 1) Enter code 2) Do tests in order 3) Enter MEASURED value for each test 4) System updates which causes are SUPPORTED / RULED OUT. No test = No conclusion.")
     col1, col2 = st.columns(2)
     with col1:
-        symptom = st.selectbox("Main vehicle problem", list(SYMPTOMS.keys()) + ["Other"])
-        timing = st.selectbox("When does the problem happen?", ["All the time", "Cold start", "When warm", "At idle", "Under acceleration", "At cruising speed", "Intermittently"])
+        symptom = st.selectbox("Main problem", ["Engine will not start", "Rough idle", "Overheating", "Poor acceleration", "Excessive fuel consumption", "Battery / charging warning", "Brake warning", "Transmission slipping", "Turbo / no power", "DPF warning", "Other"])
+        timing = st.selectbox("When?", ["All the time", "Cold start", "When warm", "At idle", "Under acceleration", "At cruising speed", "Intermittently"])
     with col2:
         warnings = st.multiselect("Warning lights", ["Check engine", "Oil pressure", "Coolant temperature", "Battery", "ABS", "Airbag", "Transmission", "DPF", "Glow plug", "Other"])
-        codes_input = st.text_area("OBD-II fault codes", placeholder="Example: P0301, P0171, P0299")
-    notes = st.text_area("Technician observations", placeholder="Noise, smell, recent repairs, driving conditions...")
-    # Verification checklist - only way to move from NEEDS VERIFICATION to CONFIRMED
-    st.subheader("Verification - Tick ONLY what you actually tested")
-    v1 = st.checkbox("I checked live data / freeze frame for this fault")
-    v2 = st.checkbox("I performed the recommended electrical / mechanical test")
-    v3 = st.checkbox("I compared measurement to OEM specification")
-    verified = v1 and v2 and v3
-    status = "CONFIRMED BY TEST - Technician verified with OEM spec" if verified else "NEEDS VERIFICATION - Possible causes only, tests still required"
-    st.write(f"**Current Diagnosis Status: {status}**")
-    if st.button("RUN PRO DIAGNOSIS", type="primary", use_container_width=True):
-        codes = sorted(set(re.findall(r"[PBCU][0-9A-F]{4}", codes_input.upper())))
-        code_results = []
+        codes_input = st.text_area("OBD-II fault codes - Fault Tree codes: P0299, P0300, P0171, P0420, P2002", placeholder="P0299")
+    notes = st.text_area("Technician observations", placeholder="Noise, smell, recent repairs...")
+    codes = sorted(set(re.findall(r"[PBCU][0-9A-F]{4}", codes_input.upper())))
+    # FAULT TREE UI
+    if codes:
         for code in codes:
-            if code in OBD:
-                d = OBD[code]
-                code_results.append({"code": code, "description": d["name"], "possible_causes": d["causes"], "tests": d["tests"], "cost": cost_for(code), "confidence": confidence_for(code, symptom, warnings, notes), "status": status})
+            if code in FAULT_TREES:
+                tree = FAULT_TREES[code]
+                st.subheader(f"Fault Tree: {code} - {tree['name']}")
+                st.warning(tree["warning"])
+                st.write("**Possible causes - all UNPROVEN until tests done:**")
+                for c in tree["causes"]:
+                    st.write(f"- {c} - Status: UNPROVEN")
+                st.write("**Tests - Do in order. Enter measured value:**")
+                for idx, t in enumerate(tree["tests"]):
+                    st.write(f"**{idx+1}. {t['name']}**")
+                    st.write(f"Expected: {t['expected']}")
+                    st.write(f"Method: {t['method']}")
+                    measured = st.text_input(f"Measured value - Test {idx+1} - {code}", key=f"meas_{code}_{idx}", placeholder="Example: Requested 1.4 bar, Actual 0.7 bar")
+                    verdict = st.selectbox(f"Verdict - Test {idx+1}", ["Not tested yet", "PASS - Within spec", "FAIL - Out of spec", "Inconclusive"], key=f"verdict_{code}_{idx}")
+                    if measured and verdict != "Not tested yet":
+                        if st.button(f"Save Evidence - {code} Test {idx+1}", key=f"save_{code}_{idx}"):
+                            ev = {"code": code, "test_name": t["name"], "expected": t["expected"], "measured": measured, "verdict": verdict, "date": datetime.now().isoformat(timespec="minutes")}
+                            st.session_state.evidence.append(ev)
+                            conn.execute("INSERT INTO evidence (vin, code, test_name, expected, measured, verdict, date) VALUES (?,?,?,?,?,?,?)", (vin.upper() if vin else "", code, t["name"], t["expected"], measured, verdict, ev["date"]))
+                            conn.commit()
+                            st.success(f"Evidence saved: {verdict} - {t['pass_means'] if verdict.startswith('PASS') else t['fail_means'] if verdict.startswith('FAIL') else 'Inconclusive'}")
+                    st.write(f"If PASS: {t['pass_means']}")
+                    st.write(f"If FAIL: {t['fail_means']}")
+                    st.divider()
             else:
-                code_results.append({"code": code, "description": "Not found in library", "possible_causes": ["Manufacturer-specific or unsupported code"], "tests": ["Read exact definition per OEM", "Check freeze-frame", "Scan relevant module"], "cost": cost_for(code), "confidence": "Low - Unknown code, needs OEM data", "status": status})
-        checks = SYMPTOMS.get(symptom, ["Record exact conditions", "Scan all modules", "Inspect power/grounds/connectors", "Review live data", "Compare with OEM specs"])
-        vehicle = {"make": make, "model": model, "year": int(year), "engine": engine, "fuel": fuel, "mileage_km": int(mileage), "VIN": vin or "Not supplied", "customer": selected_cust_name, "customer_id": selected_cust_id}
-        danger = danger_level(codes, warnings, symptom)
-        st.session_state.report = create_report(vehicle, symptom, timing, warnings, code_results, notes, checks, danger, status)
-        conn.execute("INSERT INTO diagnoses (vin, vehicle, symptom, codes, date, status, report_json) VALUES (?,?,?,?,?,?,?)", (vin.upper() if vin else "", f"{make} {model}", symptom, ", ".join(codes) or "None", datetime.now().strftime("%Y-%m-%d %H:%M"), status, json.dumps(st.session_state.report, ensure_ascii=False)))
+                st.warning(f"{code} - No Fault Tree yet in v17. Use OBD Library for generic info. Fault Trees in v17: P0299, P0300, P0171, P0420, P2002. More in v18.")
+    # EVIDENCE SUMMARY
+    st.subheader("Evidence Summary - This is your diagnosis")
+    if st.session_state.evidence:
+        st.dataframe(pd.DataFrame(st.session_state.evidence), use_container_width=True)
+        passed = sum(1 for e in st.session_state.evidence if e["verdict"].startswith("PASS"))
+        failed = sum(1 for e in st.session_state.evidence if e["verdict"].startswith("FAIL"))
+        st.metric("Tests Done", f"{len(st.session_state.evidence)} - PASS: {passed} - FAIL: {failed}")
+        st.write(f"Evidence Score: {len(st.session_state.evidence)} tests done. 0 tests = 0 evidence = NO conclusion. Do not quote repair until at least 3 tests done for that code.")
+    else:
+        st.info("No evidence yet. Diagnosis has 0 proof. Do tests above.")
+    # DANGER FROM MEASUREMENTS ONLY
+    danger = danger_from_measurements(" ".join([e["measured"] for e in st.session_state.evidence]) + " " + " ".join(warnings))
+    if danger:
+        st.error(danger)
+    elif warnings and "Oil pressure" in warnings:
+        st.error("RED - Oil pressure warning light ON - STOP ENGINE - Check oil level/pressure, do not rely on code.")
+    elif codes or warnings:
+        st.warning("YELLOW - GO TO GARAGE SOON - Code alone does NOT prove cause. Tests still required.")
+    else:
+        st.info("NO URGENT FAULT FOUND IN ENTERED DATA - Does NOT mean safe.")
+    status = "NEEDS VERIFICATION - Evidence incomplete" if len(st.session_state.evidence) < 3 else "PARTIALLY VERIFIED - Review evidence, do remaining tests" if len(st.session_state.evidence) < 5 else "VERIFIED BY TESTS - Technician must still confirm with OEM spec"
+    st.write(f"**Diagnosis Status: {status}**")
+    if st.button("GENERATE REPORT WITH EVIDENCE", type="primary"):
+        vehicle = {"make": make, "model": model, "year": int(year), "engine": engine, "engine_code": engine_code, "ecu_id": ecu_id, "fuel": fuel, "mileage_km": int(mileage), "VIN": vin or "Not supplied", "customer": selected_cust_name, "customer_id": selected_cust_id}
+        report = {"application": "GARAM AI MECHANIC", "version": VERSION, "generated": datetime.now().isoformat(timespec="seconds"), "vehicle": vehicle, "symptom": symptom, "timing": timing, "warning_lights": warnings, "fault_codes": [{"code": c, "description": FAULT_TREES[c]["name"] if c in FAULT_TREES else "Generic", "possible_causes": FAULT_TREES[c]["causes"] if c in FAULT_TREES else ["Unknown"], "tests": [t["name"] for t in FAULT_TREES[c]["tests"]] if c in FAULT_TREES else [], "cost": cost_for(c)} for c in codes], "technician_notes": notes, "recommended_checks": [], "danger": danger or "YELLOW - See above", "status": status, "evidence": st.session_state.evidence, "disclaimer": "Evidence-based support only. Not a substitute for manufacturer diagnostics. Possible causes are not confirmed faults."}
+        st.session_state.report = report
+        conn.execute("INSERT INTO diagnoses (vin, vehicle, symptom, codes, date, status, evidence, report_json) VALUES (?,?,?,?,?,?,?,?)", (vin.upper() if vin else "", f"{make} {model} {engine_code}", symptom, ", ".join(codes), datetime.now().strftime("%Y-%m-%d %H:%M"), status, json.dumps(st.session_state.evidence), json.dumps(report, ensure_ascii=False)))
         conn.commit()
+        st.success("Report with evidence saved.")
     if st.session_state.report:
-        report = st.session_state.report
-        st.success("Report generated + saved.")
-        st.write(f"**Diagnosis Status: {report.get('status','NEEDS VERIFICATION')}**")
-        if report.get("danger","").startswith("RED"):
-            st.error(report["danger"])
-        elif report.get("danger","").startswith("YELLOW"):
-            st.warning(report["danger"])
-        else:
-            st.info(report["danger"])
-        st.write("### Vehicle"); st.json(report["vehicle"])
-        st.write("### Symptom"); st.write(report["symptom"]); st.write("Occurrence:", report["timing"])
-        st.write("### Fault Code Analysis - Possible Causes, Tests Still Required")
-        total_lo = 0; total_hi = 0
-        if report["fault_codes"]:
-            for item in report["fault_codes"]:
-                with st.expander(f"{item['code']} - {item['description']}", expanded=True):
-                    st.write(f"**Status: {item.get('status','NEEDS VERIFICATION')}**")
-                    st.write(f"**Confidence: {item.get('confidence','')}**")
-                    st.write(f"**Estimated Cost: {item.get('cost','')}**")
-                    st.write("**Possible causes - NOT confirmed**")
-                    for c in item["possible_causes"]:
-                        st.write("- " + c)
-                    st.write("**Tests still required**")
-                    for t in item["tests"]:
-                        st.write("- " + t)
-                    m = re.findall(r"EUR (\d+)", item.get("cost",""))
-                    if len(m) >= 2:
-                        total_lo += int(m[0]); total_hi += int(m[1])
-            if total_lo > 0:
-                st.metric("Total Estimated Repair Cost", f"EUR {total_lo} - EUR {total_hi}")
-        else:
-            st.info("No fault codes entered. This does NOT mean no fault exists.")
-        st.write("### Guided diagnostic sequence")
-        for n, chk in enumerate(report["recommended_checks"], 1):
-            st.write(f"{n}. {chk}")
-        st.warning("Do not replace a component based only on a fault code. Confirm through testing.")
+        st.json(st.session_state.report.get("vehicle", {}))
 
-with tabs[1]:
-    st.header("OBD-II offline fault-code library")
-    search = st.text_input("Search code or description", placeholder="P0301, misfire, airflow, turbo, DPF...")
-    results = []
-    for code, data in OBD.items():
-        searchable = (code + " " + data["name"] + " " + " ".join(data["causes"])).lower()
-        if search.lower() in searchable:
-            results.append((code, data))
-    for code, data in results:
-        with st.expander(f"{code} - {data['name']}"):
-            st.write(f"**Cost: {cost_for(code)}**")
-            st.write("**Possible causes - not confirmed**")
-            for c in data["causes"]:
-                st.write("- " + c)
-            st.write("**Tests still required**")
-            for t in data["tests"]:
-                st.write("- " + t)
-    st.caption(f"{len(results)} matching codes from {len(OBD)}-code base. Expandable base, not full OEM database.")
+if page == "2. OBD-II Library":
+    st.header("2. OBD-II Library - Fault Trees Available")
+    st.write("Fault Trees in v17: P0299, P0300, P0171, P0420, P2002. Others are generic lookup - use Diagnosis tab for trees.")
+    search = st.text_input("Search code", placeholder="P0299, P0300...")
+    for code, tree in FAULT_TREES.items():
+        if search.lower() in (code + tree["name"]).lower():
+            with st.expander(f"{code} - {tree['name']} - FAULT TREE", expanded=True):
+                st.warning(tree["warning"])
+                st.write("**Causes:**")
+                for c in tree["causes"]:
+                    st.write(f"- {c}")
+                st.write("**Tests:**")
+                for t in tree["tests"]:
+                    st.write(f"- {t['name']} - Expected: {t['expected']}")
 
-with tabs[2]:
-    st.header("Live OBD Connection - Real Car")
-    st.info("On Render this tab cannot connect - Render has no car. Use Windows + ELM327. Connection closes safely on Disconnect.")
+if page == "3. Live OBD Connection":
+    st.header("3. Live OBD Connection - Real Car + Freeze Frame")
+    st.info("On Render cannot connect - no car. Use Windows + ELM327. Freeze frame is critical: it shows conditions when code was set.")
     if not HAS_OBD:
-        st.error("OBD library not installed. On Windows: pip install obd pyserial")
+        st.error("Install on Windows: pip install obd pyserial")
     else:
         st.success("OBD library ready.")
-    port_input = st.text_input("COM Port (Windows) - Example COM5, COM7", placeholder="COM5")
-    baud = st.selectbox("Baudrate - try 38400 first, then 9600 for older adapters", [38400, 9600, 115200])
-    c1, c2, c3 = st.columns(3)
+    port_input = st.text_input("COM Port", placeholder="COM5")
+    baud = st.selectbox("Baudrate", [38400, 9600, 115200])
+    c1, c2 = st.columns(2)
     with c1:
         if st.button("CONNECT TO CAR", type="primary"):
-            if not HAS_OBD:
-                st.error("Install obd library on Windows first")
-            elif not port_input:
-                st.error("Enter COM port")
+            if not HAS_OBD or not port_input:
+                st.error("Install OBD + enter COM port")
             else:
                 try:
                     old = st.session_state.get("_obd_obj")
                     if old:
-                        try:
-                            old.close()
-                        except Exception:
-                            pass
-                    with st.spinner(f"Connecting to {port_input} at {baud}... Ignition must be ON"):
+                        try: old.close()
+                        except Exception: pass
+                    with st.spinner(f"Connecting {port_input}... Ignition ON"):
                         connection = obd.OBD(port_input, baudrate=int(baud), fast=False, timeout=10)
                         if connection.is_connected():
-                            st.session_state._obd_obj = connection
-                            st.session_state.obd_connected = True
+                            st.session_state._obd_obj = connection; st.session_state.obd_connected = True
                             st.success(f"CONNECTED! Protocol: {connection.protocol_name()}")
                         else:
-                            st.session_state.obd_connected = False
-                            st.error("Not connected - Check adapter, ignition ON, Bluetooth paired, COM port, try other baudrate.")
+                            st.session_state.obd_connected = False; st.error("Not connected - Check adapter, ignition, Bluetooth, COM, baudrate.")
                 except Exception as e:
-                    st.session_state.obd_connected = False
-                    st.error(f"Connection failed: {e}")
+                    st.session_state.obd_connected = False; st.error(f"Failed: {e}")
     with c2:
         if st.button("DISCONNECT SAFELY"):
             old = st.session_state.get("_obd_obj")
             if old:
-                try:
-                    old.close()
-                except Exception:
-                    pass
-            st.session_state._obd_obj = None
-            st.session_state.obd_connected = False
-            st.success("Disconnected safely.")
-    with c3:
-        st.write(f"Status: {'CONNECTED' if st.session_state.obd_connected else 'NOT CONNECTED'}")
-    if st.button("READ CODES + LIVE DATA FROM CAR"):
-        if not HAS_OBD or not st.session_state.get("_obd_obj") or not st.session_state.obd_connected:
+                try: old.close()
+                except Exception: pass
+            st.session_state._obd_obj = None; st.session_state.obd_connected = False; st.success("Disconnected safely.")
+    st.write(f"Status: {'CONNECTED' if st.session_state.obd_connected else 'NOT CONNECTED'}")
+    if st.button("READ CODES + LIVE DATA + FREEZE FRAME"):
+        if not st.session_state.get("_obd_obj") or not st.session_state.obd_connected:
             st.warning("Connect first")
         else:
             try:
@@ -388,9 +357,20 @@ with tabs[2]:
                 codes_list = []
                 if dtc and dtc.value:
                     codes_list = [str(c[0]) if isinstance(c, tuple) else str(c) for c in dtc.value]
-                    st.warning(f"Fault codes from car: {', '.join(codes_list)} - Stored codes, not confirmed faults.")
+                    st.warning(f"Codes: {', '.join(codes_list)} - Stored, not confirmed.")
                 else:
-                    st.success("No fault codes stored. Does NOT prove fault-free - check pending codes and other modules.")
+                    st.success("No codes stored. Does NOT prove fault-free.")
+                # Freeze frame - critical for evidence
+                try:
+                    ff = connection.query(obd.commands.FREEZE_DTC)
+                    st.write(f"Freeze Frame DTC: {ff.value if ff and ff.value else 'No freeze frame'}")
+                    for label, cmd in [("Freeze RPM", obd.commands.RPM), ("Freeze Coolant", obd.commands.COOLANT_TEMP)]:
+                        try:
+                            r = connection.query(cmd)
+                            st.write(f"{label}: {r.value if r and r.value else 'No data'}")
+                        except Exception: pass
+                except Exception:
+                    st.info("Freeze frame not supported by this adapter / vehicle.")
                 data = {}
                 for label, cmd in [("RPM", obd.commands.RPM), ("Coolant", obd.commands.COOLANT_TEMP), ("Speed", obd.commands.SPEED), ("Short Fuel Trim", obd.commands.SHORT_FUEL_TRIM_1), ("Long Fuel Trim", obd.commands.LONG_FUEL_TRIM_1), ("MAF", obd.commands.MAF), ("Throttle", obd.commands.THROTTLE_POS), ("Voltage", obd.commands.ELM_VOLTAGE)]:
                     try:
@@ -398,40 +378,29 @@ with tabs[2]:
                         data[label] = str(r.value) if r and r.value is not None else "No data"
                     except Exception:
                         data[label] = "No data"
-                st.session_state.obd_data = data
-                st.write("### Live Data From Your Car"); st.json(data)
+                st.json(data)
                 conn.execute("INSERT INTO obd_logs (vin, rpm, coolant, speed, fuel_trim, voltage, codes, date) VALUES (?,?,?,?,?,?,?,?)", (vin.upper() if vin else "", data.get("RPM",""), data.get("Coolant",""), data.get("Speed",""), data.get("Short Fuel Trim",""), data.get("Voltage",""), ", ".join(codes_list), datetime.now().isoformat(timespec="minutes")))
-                conn.commit(); st.success("Live OBD log saved")
-                if codes_list:
-                    st.info(f"Copy to Diagnosis tab: {', '.join(codes_list)}")
+                conn.commit(); st.success("OBD log saved - use these numbers as Evidence in Diagnosis tab.")
             except Exception as e:
-                st.error(f"Read failed: {e} - Try Disconnect then Connect again")
+                st.error(f"Read failed: {e}")
     st.divider()
-    st.subheader("Clear Fault Codes - Confirmation Required")
-    st.warning("Only clear AFTER repair. Clearing does not fix fault - it will return if fault remains.")
-    st.session_state.clear_confirm = st.checkbox("I confirm: Repair is done, I understand clearing does not fix fault, and I have authorization for this vehicle.", value=st.session_state.clear_confirm)
+    st.subheader("Clear Codes - Confirmation Required")
+    st.session_state.clear_confirm = st.checkbox("I confirm: Repair done, clearing does not fix fault, I have authorization.", value=st.session_state.clear_confirm)
     if st.button("CLEAR CODES FROM CAR"):
         if not st.session_state.clear_confirm:
-            st.error("Tick confirmation checkbox first.")
+            st.error("Tick confirmation first.")
         elif not st.session_state.get("_obd_obj") or not st.session_state.obd_connected:
             st.warning("Connect first")
         else:
             try:
                 result = st.session_state._obd_obj.query(obd.commands.CLEAR_DTC)
-                # Report whether clearing succeeded - check rescan
-                st.success(f"Clear command sent. Result: {result.value if result else 'No response'} - Rescan to confirm codes are gone. If they return, fault remains.")
+                st.success(f"Clear sent. Result: {result.value if result else 'No response'} - Rescan to confirm. If codes return, fault remains.")
                 st.session_state.clear_confirm = False
             except Exception as e:
-                st.error(f"Clear FAILED: {e} - Codes NOT cleared. Check connection and try again.")
-    st.subheader("OBD Logs History")
-    try:
-        st.dataframe(pd.read_sql("SELECT * FROM obd_logs ORDER BY id DESC LIMIT 20", conn), use_container_width=True)
-    except Exception:
-        pass
+                st.error(f"Clear FAILED: {e} - Codes NOT cleared.")
 
-with tabs[3]:
-    st.header("Live OBD data analysis - CSV + Graphs")
-    st.write("Upload CSV from scanner for graphs and sensor comparison.")
+if page == "4. Live Data CSV":
+    st.header("4. Live Data Analysis - CSV + Graphs + Comparison")
     uploaded = st.file_uploader("Upload live-data CSV", type=["csv"])
     if uploaded:
         try:
@@ -439,153 +408,133 @@ with tabs[3]:
             st.dataframe(df.head(300), use_container_width=True)
             numeric_columns = [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c])]
             if numeric_columns:
-                selected = st.multiselect("Select sensor readings", numeric_columns, default=numeric_columns[:5])
+                selected = st.multiselect("Select sensors", numeric_columns, default=numeric_columns[:5])
                 for column in selected:
                     values = pd.to_numeric(df[column], errors="coerce").dropna()
                     if len(values):
                         st.write(f"**{column}** - Min: {values.min():.2f}, Max: {values.max():.2f}, Avg: {values.mean():.2f}, Latest: {values.iloc[-1]:.2f}")
                 if selected:
-                    chart_column = st.selectbox("Choose sensor to plot", selected)
+                    chart_column = st.selectbox("Plot sensor", selected)
                     st.line_chart(pd.to_numeric(df[chart_column], errors="coerce").dropna())
                     if len(selected) >= 2:
-                        st.write("Sensor comparison - select 2 sensors to compare")
-                        comp = st.multiselect("Compare sensors", selected, default=selected[:2])
+                        comp = st.multiselect("Compare sensors - e.g. Requested vs Actual Boost", selected, default=selected[:2])
                         if len(comp) >= 2:
                             st.line_chart(df[comp])
+                            st.info("For P0299: Plot Requested Boost vs Actual Boost. If Actual stays low while Requested rises, underboost is real - not sensor error.")
         except Exception as e:
             st.error(f"Could not read CSV: {e}")
-    st.subheader("PID interpretation reference")
-    for pid, meaning in PID_GUIDE.items():
-        st.write(f"**{pid}:** {meaning}")
+    st.subheader("PID Reference")
+    for k,v in {"Engine RPM":"600-1000 idle, specs vary","Coolant":"80-105C warm, verify OEM","Fuel Trim":"+-10% persistent = investigate","MAF":"Per engine size/OEM","Boost":"Actual vs Requested - key for P0299"}.items():
+        st.write(f"**{k}:** {v}")
 
-with tabs[4]:
-    st.header("Guided fault-isolation procedures")
-    st.error("DPF SAFETY GATE - A regeneration must ONLY be considered after ALL boxes are checked AND OEM procedure followed. Never recommend highway drive or forced regen on symptoms alone.")
+if page == "5. Guided Tests + DPF Gate":
+    st.header("5. Guided Tests + DPF Safety Gate")
+    st.error("DPF GATE - Regen ONLY after ALL boxes checked AND OEM procedure followed. Never highway drive on symptoms alone.")
     dpf_gate = {}
-    for item in ["Soot load checked from live data / scan tool", "Differential pressure sensor checked - no sensor fault", "Oil dilution / oil level checked - not overfilled/diluted", "No other relevant faults present (EGR, injector, turbo, sensor faults fixed first)", "Coolant temp and engine conditions meet OEM requirements", "Manufacturer procedure for THIS exact engine read and understood", "Safe location, parking brake on, no flammables nearby, technician present"]:
-        dpf_gate[item] = st.checkbox(item, key="dpf_gate_" + item)
-    gate_passed = all(dpf_gate.values())
-    if gate_passed:
-        st.success("DPF Gate PASSED - Follow ONLY OEM procedure for this engine. If OEM says do not regen, do not regen.")
+    for item in ["Soot load checked", "Diff pressure sensor checked - no fault", "Oil dilution / level checked", "No other faults (EGR, injector, turbo, sensor fixed first)", "Coolant + engine conditions meet OEM", "OEM procedure for THIS engine read", "Safe location, brake on, no flammables, technician present"]:
+        dpf_gate[item] = st.checkbox(item, key="dpf_gate_"+item)
+    if all(dpf_gate.values()):
+        st.success("Gate PASSED - Follow OEM only. If OEM says no regen, do not regen.")
     else:
-        st.warning(f"DPF Gate NOT passed ({sum(dpf_gate.values())}/{len(dpf_gate)}). Do NOT force regen or advise highway drive.")
-    test_type = st.selectbox("Choose procedure", ["No-start diagnosis", "Lean mixture diagnosis", "Misfire diagnosis", "Overheating diagnosis", "Charging system diagnosis", "Parasitic battery drain", "Turbo / Boost diagnosis", "DPF diagnosis - Gate Required"])
-    test_plans = {
-        "No-start diagnosis": ["Test battery/cranking voltage.", "Confirm cranking speed.", "Check if scan tool sees RPM.", "Check fuel delivery.", "Check ignition/injection safely.", "Check compression/timing if required."],
-        "Lean mixture diagnosis": ["Record fuel trims warm idle.", "Compare at raised RPM.", "Inspect vacuum/PCV.", "Approved smoke test.", "Review MAF/MAP.", "Check fuel pressure vs OEM."],
-        "Misfire diagnosis": ["Identify cylinder via counters.", "Inspect plug/coil.", "Check injector.", "Inspect intake leaks.", "Compression/leak-down if required.", "Fix root cause before condemning catalyst."],
-        "Overheating diagnosis": ["Stop if overheating.", "Never remove hot cap.", "Check coolant cold.", "Inspect leaks.", "Check fan.", "Test thermostat/pump per OEM."],
-        "Charging system diagnosis": ["Test battery health.", "Measure charging under load.", "Inspect alternator connections.", "Voltage-drop tests.", "Inspect belt/tensioner.", "Scan charging modules."],
-        "Parasitic battery drain": ["Charge/test battery.", "Allow modules to sleep.", "Measure current.", "Never crank with meter in series.", "Isolate circuits approved method.", "Repeat after repair."],
-        "Turbo / Boost diagnosis": ["Inspect boost pipes/intercooler.", "Check actuator.", "Compare actual vs requested boost.", "Check air filter/intake.", "Scan P0299.", "Check DPF back-pressure - use Gate."],
-        "DPF diagnosis - Gate Required": ["Pass DPF Gate FIRST.", "Check soot and diff pressure.", "Check temp sensors.", "Fix other faults first.", "Follow OEM regen ONLY if Gate passed.", "Recheck and record."],
-    }
-    st.write("### Diagnostic sequence")
-    for i, step in enumerate(test_plans[test_type], 1):
-        st.checkbox(f"{i}. {step}", key=f"test_{test_type}_{i}")
+        st.warning(f"Gate NOT passed ({sum(dpf_gate.values())}/{len(dpf_gate)}). Do NOT regen.")
+    st.write("For full test lists, use Diagnosis Fault Tree tab - it has ordered tests with expected values.")
 
-with tabs[5]:
-    st.header("Electrical and sensor testing worksheet")
-    st.warning("No vehicle-specific wiring diagrams or ECU pinouts embedded. Never guess pin numbers.")
-    component = st.selectbox("Component", ["MAF sensor", "MAP sensor", "Coolant temperature sensor", "Crankshaft position sensor", "Camshaft position sensor", "Oxygen sensor", "Fuel injector", "Ignition coil", "Wheel speed sensor", "Alternator", "Turbo actuator", "DPF pressure sensor", "Other"])
-    circuit = st.selectbox("Circuit", ["Power / reference", "Ground", "Signal", "Heater", "CAN communication", "Continuity"])
-    instrument = st.selectbox("Instrument", ["Digital multimeter", "Oscilloscope", "Current clamp", "Scan tool", "Other"])
-    expected = st.text_input("Expected value from service manual")
-    measured = st.text_input("Measured value")
-    result = st.selectbox("Test result", ["Not tested", "Pass", "Fail", "Inconclusive"])
-    test_notes = st.text_area("Technician test notes")
-    if st.button("SAVE TEST RESULT"):
+if page == "6. Wiring Tests + Evidence":
+    st.header("6. Wiring Tests + Evidence - Record Measurements + Photos Notes")
+    st.warning("No OEM wiring diagrams embedded. Never guess pin numbers. Use OEM diagram for this Engine Code.")
+    component = st.selectbox("Component", ["MAF sensor", "MAP sensor", "Coolant sensor", "Crank sensor", "Cam sensor", "O2 sensor", "Injector", "Coil", "Wheel speed", "Alternator", "Turbo actuator", "DPF pressure sensor", "Other"])
+    circuit = st.selectbox("Circuit", ["Power / reference", "Ground", "Signal", "Heater", "CAN", "Continuity"])
+    instrument = st.selectbox("Instrument", ["Multimeter", "Oscilloscope", "Current clamp", "Scan tool", "Other"])
+    expected = st.text_input("Expected value from OEM manual for THIS engine code")
+    measured = st.text_input("Measured value - enter number + unit")
+    result = st.selectbox("Result", ["Not tested", "Pass", "Fail", "Inconclusive"])
+    test_notes = st.text_area("Technician notes + Photo description - e.g. Photo 1: Connector corroded, Photo 2: Wire chafed")
+    if st.button("SAVE TEST + EVIDENCE"):
         conn.execute("INSERT INTO tests (component, circuit, instrument, expected, measured, result, notes, time) VALUES (?,?,?,?,?,?,?,?)", (component, circuit, instrument, expected, measured, result, test_notes, datetime.now().isoformat(timespec="minutes")))
-        conn.commit(); st.success("Test saved - permanent.")
+        conn.commit(); st.success("Test + evidence saved. Photos: keep photos in job folder with same Job Number - app does not store photos yet, notes describe them.")
     try:
         st.dataframe(pd.read_sql("SELECT * FROM tests ORDER BY id DESC LIMIT 50", conn), use_container_width=True)
-    except Exception:
-        pass
+    except Exception: pass
+    st.subheader("All Evidence - Diagnosis + Wiring")
+    try:
+        st.dataframe(pd.read_sql("SELECT * FROM evidence ORDER BY id DESC LIMIT 50", conn), use_container_width=True)
+    except Exception: pass
 
-with tabs[6]:
-    st.header("Preventive maintenance planner + Workshop Management")
+if page == "7. Service Planner":
+    st.header("7. Service Planner")
     interval = st.number_input("Service interval (km)", min_value=1000, max_value=50000, value=10000, step=1000)
-    last_service = st.number_input("Mileage at last service", min_value=0, max_value=2000000, value=max(0, int(mileage) - int(interval)), step=500)
-    next_service = last_service + interval
-    remaining = next_service - int(mileage)
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Next service", f"{next_service:,} km"); c2.metric("Distance remaining", f"{remaining:,} km"); c3.metric("Status", "DUE / OVERDUE" if remaining <= 0 else "UPCOMING")
-    for item in ["Engine oil and filter", "Air filter", "Cabin filter", "Brake fluid", "Coolant", "Brake pads and discs", "Tyres and pressure", "Drive belts", "Battery and charging", "Transmission service", "Timing belt/chain schedule", "DPF / AdBlue - check Gate before regen"]:
-        st.checkbox(item, key="maintenance_" + item)
+    last_service = st.number_input("Mileage at last service", min_value=0, max_value=2000000, value=max(0, int(mileage)-int(interval)), step=500)
+    next_service = last_service + interval; remaining = next_service - int(mileage)
+    c1,c2,c3 = st.columns(3)
+    c1.metric("Next service", f"{next_service:,} km"); c2.metric("Remaining", f"{remaining:,} km"); c3.metric("Status", "DUE / OVERDUE" if remaining<=0 else "UPCOMING")
+    for item in ["Engine oil/filter", "Air filter", "Cabin filter", "Brake fluid", "Coolant", "Brake pads/discs", "Tyres/pressure", "Drive belts", "Battery/charging", "Transmission", "Timing belt/chain", "DPF/AdBlue - Gate before regen"]:
+        st.checkbox(item, key="maint_"+item)
 
-with tabs[7]:
-    st.header("ECU diagnostic and workshop support")
-    st.info("Supports planning and documentation. Does NOT flash, unlock, clone or program ECUs. Flashing requires OEM software + hardware + license.")
+if page == "8. ECU Support":
+    st.header("8. ECU Support - Preparation Only")
+    st.info("Does NOT flash, unlock, clone or program ECUs. Flashing requires OEM software + hardware + license.")
     for item in ["Identify ECU part number", "Record ECU software ID", "Save pre-repair scan", "Test battery/charging", "Obtain OEM programming procedure", "Use authorized files/equipment", "Confirm authorization/ownership", "Back up config where supported", "Follow recovery instructions", "Post-programming scan"]:
-        st.checkbox(item, key="ecu_" + item)
-    st.subheader("Workshop job record + Cost")
-    job_number = st.text_input("Job / work order number")
-    technician = st.text_input("Technician name")
+        st.checkbox(item, key="ecu_"+item)
+    st.subheader("Workshop Job + Cost")
+    job_number = st.text_input("Job number"); technician = st.text_input("Technician")
     job_cost = st.number_input("Job cost (EUR)", min_value=0, value=0)
-    customer_concern = st.text_area("Customer complaint")
-    repairs = st.text_area("Repair work performed")
-    verification = st.text_area("Post-repair verification")
+    customer_concern = st.text_area("Customer complaint"); repairs = st.text_area("Repair performed"); verification = st.text_area("Post-repair verification - what test proved fix?")
     if st.button("SAVE WORKSHOP RECORD"):
         conn.execute("INSERT INTO jobs (job_number, technician, concern, repairs, verification, date, cost) VALUES (?,?,?,?,?,?,?)", (job_number, technician, customer_concern, repairs, verification, datetime.now().isoformat(timespec="minutes"), float(job_cost)))
-        conn.commit(); st.success("Workshop record saved.")
+        conn.commit(); st.success("Job saved.")
     try:
         db_jobs = pd.read_sql("SELECT * FROM jobs ORDER BY id DESC LIMIT 50", conn)
         if not db_jobs.empty:
-            st.dataframe(db_jobs, use_container_width=True)
-            st.metric("Total Jobs Revenue", f"EUR {db_jobs['cost'].sum():.2f}")
-    except Exception:
-        pass
+            st.dataframe(db_jobs, use_container_width=True); st.metric("Total Revenue", f"EUR {db_jobs['cost'].sum():.2f}")
+    except Exception: pass
 
-with tabs[8]:
-    st.header("Customers & Vehicles - History and Service Records")
+if page == "9. Customers & Database":
+    st.header("9. Customers & Vehicles - History + Service Records")
     try:
         st.subheader("Customers"); st.dataframe(pd.read_sql("SELECT * FROM customers ORDER BY id DESC", conn), use_container_width=True)
-        st.subheader("Vehicles - with Customer Link"); st.dataframe(pd.read_sql("SELECT vehicles.id, vehicles.customer_id, customers.name as customer_name, vehicles.make, vehicles.model, vehicles.vin, vehicles.mileage FROM vehicles LEFT JOIN customers ON vehicles.customer_id = customers.id ORDER BY vehicles.id DESC", conn), use_container_width=True)
-        st.subheader("All Diagnoses - with Status"); st.dataframe(pd.read_sql("SELECT id, date, vin, vehicle, symptom, codes, status FROM diagnoses ORDER BY id DESC", conn), use_container_width=True)
-    except Exception as e:
-        st.error(str(e))
-    st.divider(); st.subheader("Backup - Safe SQLite Backup")
-    st.caption("Uses SQLite backup API to temp file - safe even while in use.")
+        st.subheader("Vehicles - Engine Code + ECU"); st.dataframe(pd.read_sql("SELECT vehicles.id, vehicles.customer_id, customers.name as customer_name, vehicles.make, vehicles.model, vehicles.engine_code, vehicles.ecu_id, vehicles.vin FROM vehicles LEFT JOIN customers ON vehicles.customer_id = customers.id ORDER BY vehicles.id DESC", conn), use_container_width=True)
+        st.subheader("Diagnoses - Status + Evidence"); st.dataframe(pd.read_sql("SELECT id, date, vin, vehicle, symptom, codes, status FROM diagnoses ORDER BY id DESC", conn), use_container_width=True)
+    except Exception as e: st.error(str(e))
+    st.divider(); st.subheader("Backup - Safe")
     if st.button("CREATE SAFE BACKUP"):
         try:
             tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".db"); tmp.close()
             dest = sqlite3.connect(tmp.name); conn.backup(dest); dest.close()
-            with open(tmp.name, "rb") as f:
-                data = f.read()
+            with open(tmp.name, "rb") as f: data = f.read()
             os.unlink(tmp.name)
             st.download_button("DOWNLOAD SAFE BACKUP (garam.db)", data, file_name="garam.db", mime="application/octet-stream")
             st.success("Safe backup created - download it now.")
-        except Exception as e:
-            st.error(f"Backup failed: {e}")
-    st.caption("Restore on Windows: Close app, replace garam.db next to app.py with backup file, restart app. Never restore while app is running.")
-    if st.button("Clear All Database (Danger)"):
-        conn.execute("DELETE FROM customers"); conn.execute("DELETE FROM vehicles"); conn.execute("DELETE FROM diagnoses"); conn.execute("DELETE FROM tests"); conn.execute("DELETE FROM jobs"); conn.execute("DELETE FROM obd_logs"); conn.commit(); st.success("Cleared"); st.rerun()
+        except Exception as e: st.error(f"Backup failed: {e}")
+    st.caption("Restore: Close app, replace garam.db next to app.py with backup, restart. Never restore while running.")
+    st.subheader("Clear All - Type DELETE to Confirm - No Accidental Wipe")
+    confirm_text = st.text_input("Type DELETE to enable clear-all", placeholder="DELETE")
+    if st.button("Clear All Database"):
+        if confirm_text != "DELETE":
+            st.error("Type DELETE exactly to confirm. Database NOT cleared - this protects you.")
+        else:
+            conn.execute("DELETE FROM customers"); conn.execute("DELETE FROM vehicles"); conn.execute("DELETE FROM diagnoses"); conn.execute("DELETE FROM tests"); conn.execute("DELETE FROM jobs"); conn.execute("DELETE FROM obd_logs"); conn.execute("DELETE FROM evidence"); conn.commit(); st.success("Cleared - you typed DELETE, so it was intentional."); st.rerun()
 
-with tabs[9]:
-    st.header("Professional Reports - PDF Diagnosis and Repair Reports")
+if page == "10. Reports":
+    st.header("10. Professional Reports - PDF with Evidence")
     if st.session_state.report:
         report = st.session_state.report
-        st.write(f"**Diagnosis Status: {report.get('status','NEEDS VERIFICATION')}**")
-        st.download_button("DOWNLOAD JSON REPORT", json.dumps(report, indent=4, ensure_ascii=False), file_name="garam_diagnostic_report.json", mime="application/json")
+        st.write(f"**Status: {report.get('status','')}**")
+        st.download_button("DOWNLOAD JSON REPORT", json.dumps(report, indent=4, ensure_ascii=False), file_name="garam_report.json", mime="application/json")
         if HAS_PDF:
             try:
-                st.download_button("DOWNLOAD PROFESSIONAL PDF REPORT", make_pdf(report), file_name="garam_diagnostic_report.pdf", mime="application/pdf")
+                st.download_button("DOWNLOAD PDF REPORT WITH EVIDENCE", make_pdf(report), file_name="garam_report.pdf", mime="application/pdf")
             except Exception as e:
-                st.warning(f"PDF error: {e} - Use TXT instead")
-        text_report = []
-        text_report.append("GARAM AI MECHANIC"); text_report.append("PROFESSIONAL WORKSHOP REPORT v12.1"); text_report.append("=" * 45)
-        text_report.append(f"Generated: {report['generated']}"); text_report.append(f"Vehicle: {report['vehicle']}"); text_report.append(f"Symptom: {report['symptom']}"); text_report.append(f"Status: {report.get('status','')}"); text_report.append(f"Danger: {report.get('danger','')}")
-        for item in report["fault_codes"]:
-            text_report.append(f"{item['code']} - {item['description']} - Confidence: {item.get('confidence','')} - Cost: {item.get('cost','')}")
-        text_report.append(""); text_report.append(report["disclaimer"])
-        st.download_button("DOWNLOAD TXT REPORT", "\n".join(text_report), file_name="garam_diagnostic_report.txt", mime="text/plain")
+                st.warning(f"PDF failed ({e}) - Use TXT below. PDF needs fpdf2: pip install fpdf2")
+                st.download_button("DOWNLOAD TXT REPORT (Fallback)", f"GARAM v17\n{json.dumps(report, indent=2, ensure_ascii=False)}", file_name="garam_report.txt", mime="text/plain")
+        else:
+            st.warning("PDF not installed - Install fpdf2 for PDF, TXT fallback below.")
+            st.download_button("DOWNLOAD TXT REPORT", f"GARAM v17\n{json.dumps(report, indent=2, ensure_ascii=False)}", file_name="garam_report.txt", mime="text/plain")
     else:
-        st.info("Run a diagnosis to generate a report.")
-    st.subheader("Diagnosis history")
+        st.info("Run Diagnosis Fault Tree + Generate Report to get PDF with evidence.")
+    st.subheader("History")
     try:
         st.dataframe(pd.read_sql("SELECT date, vin, vehicle, symptom, codes, status FROM diagnoses ORDER BY id DESC LIMIT 100", conn), use_container_width=True)
-    except Exception:
-        pass
+    except Exception: pass
 
 st.divider()
-st.caption("GARAM AI MECHANIC PRO v12.1 - WORKSHOP DIAGNOSTIC MANAGEMENT SYSTEM. Advanced diagnostic and workshop-support. Not a substitute for manufacturer-specific diagnostics or a validated AI mechanic. ECU flashing requires OEM hardware + software + license - this app prepares, it does not flash.")
+st.caption("GARAM v17.0 - WORKSHOP MANAGEMENT AND DIAGNOSTIC ASSISTANCE SOFTWARE (PROTOTYPE). Evidence-based. Not a substitute for manufacturer diagnostics. 6/10 -> building to professional with fault trees, evidence, and tests.")
